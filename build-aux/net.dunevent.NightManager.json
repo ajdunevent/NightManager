@@ -81,6 +81,7 @@
                 "install -Dm644 data/net.dunevent.NightManager.Daemon.service /app/share/dbus-1/services/net.dunevent.NightManager.Daemon.service",
                 "install -Dm644 data/icons/hicolor/scalable/apps/net.dunevent.NightManager.svg /app/share/icons/hicolor/scalable/apps/net.dunevent.NightManager.svg",
                 "install -Dm644 data/icons/hicolor/symbolic/apps/net.dunevent.NightManager-symbolic.svg /app/share/icons/hicolor/symbolic/apps/net.dunevent.NightManager-symbolic.svg",
+                "install -Dm644 data/places.tsv.xz /app/share/nightmanager/places.tsv.xz",
                 "install -Dm644 -t /app/share/glib-2.0/schemas data/net.dunevent.NightManager.gschema.xml data/schemas/*.gschema.xml",
                 "glib-compile-schemas /app/share/glib-2.0/schemas"
             ],

@@ -1,29 +1,59 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
   <schema id="net.dunevent.NightManager" path="/net/dunevent/NightManager/">
+    <key name="location" type="s">
+      <choices>
+        <choice value="automatic"/>
+        <choice value="manual"/>
+      </choices>
+      <default>'automatic'</default>
+      <summary>Where sunrise and sunset are for: Location Services, or the latitude and longitude below</summary>
+    </key>
+    <key name="latitude" type="d">
+      <range min="-90" max="90"/>
+      <default>0</default>
+      <summary>Latitude for sunrise and sunset when the location is manual</summary>
+    </key>
+    <key name="longitude" type="d">
+      <range min="-180" max="180"/>
+      <default>0</default>
+      <summary>Longitude for sunrise and sunset when the location is manual</summary>
+    </key>
+    <key name="location-name" type="s">
+      <default>''</default>
+      <summary>Name of the place picked for the manual location; empty when entered as coordinates</summary>
+    </key>
+    <key name="modes" type="as">
+      <default>[]</default>
+      <summary>Mode IDs, in display order; each one's settings are under modes/ID/</summary>
+    </key>
+    <key name="modes-migrated" type="b">
+      <default>false</default>
+      <summary>Whether the single schedule from before 0.2.0 has been moved into the mode list</summary>
+    </key>
     <key name="night-light" type="b">
       <default>true</default>
-      <summary>Turn on Night Light at night</summary>
+      <summary>Before 0.2.0: Turn on Night Light at night</summary>
     </key>
     <key name="ambient-light" type="b">
       <default>true</default>
-      <summary>Turn on automatic brightness at night</summary>
+      <summary>Before 0.2.0: Turn on automatic brightness at night</summary>
     </key>
     <key name="dark-style" type="b">
       <default>true</default>
-      <summary>Use the dark style at night</summary>
+      <summary>Before 0.2.0: Use the dark style at night</summary>
     </key>
     <key name="gtk-theme" type="s">
       <default>''</default>
-      <summary>GTK3 theme at night, empty for no change</summary>
+      <summary>Before 0.2.0: GTK3 theme at night, empty for no change</summary>
     </key>
     <key name="accent-color" type="s">
       <default>'slate'</default>
-      <summary>Accent color at night, empty for no change</summary>
+      <summary>Before 0.2.0: Accent color at night, empty for no change</summary>
     </key>
     <key name="icon-theme" type="s">
       <default>''</default>
-      <summary>Icon theme at night, empty for no change</summary>
+      <summary>Before 0.2.0: Icon theme at night, empty for no change</summary>
     </key>
     <key name="feedback-level" type="s">
       <choices>
@@ -32,7 +62,7 @@
         <choice value="silent"/>
       </choices>
       <default>'silent'</default>
-      <summary>Feedback profile at night, empty for no change</summary>
+      <summary>Before 0.2.0: Feedback profile at night, empty for no change</summary>
     </key>
     <key name="wallpaper" type="s">
       <choices>
@@ -41,11 +71,11 @@
         <choice value="blank"/>
       </choices>
       <default>''</default>
-      <summary>Wallpaper at night: a picture, none, or empty for no change</summary>
+      <summary>Before 0.2.0: Wallpaper at night: a picture, none, or empty for no change</summary>
     </key>
     <key name="wallpaper-image" type="s">
       <default>''</default>
-      <summary>URI of the night wallpaper picture</summary>
+      <summary>Before 0.2.0: URI of the night wallpaper picture</summary>
     </key>
     <key name="lock-screen" type="s">
       <choices>
@@ -54,15 +84,11 @@
         <choice value="blank"/>
       </choices>
       <default>''</default>
-      <summary>Lock screen at night: a picture, none, or empty for no change</summary>
+      <summary>Before 0.2.0: Lock screen at night: a picture, none, or empty for no change</summary>
     </key>
     <key name="lock-screen-image" type="s">
       <default>''</default>
-      <summary>URI of the night lock screen picture</summary>
-    </key>
-    <key name="save-theme-changes" type="b">
-      <default>false</default>
-      <summary>Keep theme, icon and accent changes made at night as the night values</summary>
+      <summary>Before 0.2.0: URI of the night lock screen picture</summary>
     </key>
     <key name="schedule-source" type="s">
       <choices>
@@ -70,7 +96,144 @@
         <choice value="night-light"/>
       </choices>
       <default>'custom'</default>
-      <summary>Where start and end times come from</summary>
+      <summary>Before 0.2.0: Where start and end times come from</summary>
+    </key>
+    <key name="evening-times" type="as">
+      <default>['20:30', '20:30', '20:30', '20:30', '20:30', '20:30', '20:30']</default>
+      <summary>Before 0.2.0: Start time per weekday, Monday first; empty for none</summary>
+    </key>
+    <key name="morning-times" type="as">
+      <default>['07:00', '07:00', '07:00', '07:00', '07:00', '09:00', '09:00']</default>
+      <summary>Before 0.2.0: End time per weekday, Monday first; empty for none</summary>
+    </key>
+    <key name="evening-same" type="b">
+      <default>true</default>
+      <summary>Before 0.2.0: Show one start time for every day</summary>
+    </key>
+    <key name="morning-same" type="b">
+      <default>false</default>
+      <summary>Before 0.2.0: Show one end time for every day</summary>
+    </key>
+    <key name="trigger-dark-style" type="b">
+      <default>false</default>
+      <summary>Before 0.2.0: Dark Style starts and ends night mode</summary>
+    </key>
+    <key name="trigger-night-light" type="b">
+      <default>false</default>
+      <summary>Before 0.2.0: Night Light starts and ends night mode</summary>
+    </key>
+    <key name="trigger-feedback" type="as">
+      <default>[]</default>
+      <summary>Before 0.2.0: Feedback profiles that start night mode; empty for no trigger</summary>
+    </key>
+    <key name="screen-off-mode" type="s">
+      <choices>
+        <choice value="wake"/>
+        <choice value="wait"/>
+      </choices>
+      <default>'wake'</default>
+      <summary>How Night Light changes are made while the screen is off</summary>
+    </key>
+    <key name="autostart-requested" type="b">
+      <default>false</default>
+      <summary>Whether starting at login has been requested from the portal</summary>
+    </key>
+    <key name="settings-probe" type="s">
+      <default>''</default>
+      <summary>Written and read back at startup to check that settings reach the host</summary>
+    </key>
+  </schema>
+  <schema id="net.dunevent.NightManager.Mode">
+    <key name="name" type="s">
+      <default>''</default>
+      <summary>Name shown in the mode list</summary>
+    </key>
+    <key name="night-light" type="b">
+      <default>false</default>
+      <summary>Turn on Night Light</summary>
+    </key>
+    <key name="ambient-light" type="b">
+      <default>false</default>
+      <summary>Turn on automatic brightness</summary>
+    </key>
+    <key name="dark-style" type="b">
+      <default>false</default>
+      <summary>Use the dark style</summary>
+    </key>
+    <key name="gtk-theme" type="s">
+      <default>''</default>
+      <summary>GTK3 theme, empty for no change</summary>
+    </key>
+    <key name="accent-color" type="s">
+      <default>''</default>
+      <summary>Accent color, empty for no change</summary>
+    </key>
+    <key name="icon-theme" type="s">
+      <default>''</default>
+      <summary>Icon theme, empty for no change</summary>
+    </key>
+    <key name="feedback-level" type="s">
+      <choices>
+        <choice value=""/>
+        <choice value="quiet"/>
+        <choice value="silent"/>
+      </choices>
+      <default>''</default>
+      <summary>Feedback profile, empty for no change</summary>
+    </key>
+    <key name="wallpaper" type="s">
+      <choices>
+        <choice value=""/>
+        <choice value="image"/>
+        <choice value="blank"/>
+      </choices>
+      <default>''</default>
+      <summary>Wallpaper: a picture, none, or empty for no change</summary>
+    </key>
+    <key name="wallpaper-image" type="s">
+      <default>''</default>
+      <summary>URI of the wallpaper picture</summary>
+    </key>
+    <key name="lock-screen" type="s">
+      <choices>
+        <choice value=""/>
+        <choice value="image"/>
+        <choice value="blank"/>
+      </choices>
+      <default>''</default>
+      <summary>Lock screen: a picture, none, or empty for no change</summary>
+    </key>
+    <key name="lock-screen-image" type="s">
+      <default>''</default>
+      <summary>URI of the lock screen picture</summary>
+    </key>
+    <key name="start-source" type="s">
+      <choices>
+        <choice value="time"/>
+        <choice value="sunset"/>
+        <choice value="night-light"/>
+      </choices>
+      <default>'time'</default>
+      <summary>What starts the mode</summary>
+    </key>
+    <key name="start-offset" type="i">
+      <range min="-240" max="240"/>
+      <default>0</default>
+      <summary>Minutes after sunset or Night Light's start; negative is before</summary>
+    </key>
+    <key name="end-source" type="s">
+      <choices>
+        <choice value="time"/>
+        <choice value="sunrise"/>
+        <choice value="night-light"/>
+      </choices>
+      <default>'time'</default>
+      <summary>What ends the mode</summary>
+    </key>
+    <key name="end-offset" type="i">
+      <range min="-240" max="240"/>
+      <default>0</default>
+      <summary>Minutes after sunrise or Night Light's end; negative is before</summary>
     </key>
     <key name="evening-times" type="as">
       <default>['20:30', '20:30', '20:30', '20:30', '20:30', '20:30', '20:30']</default>
@@ -90,31 +253,15 @@
     </key>
     <key name="trigger-dark-style" type="b">
       <default>false</default>
-      <summary>Dark Style starts and ends night mode</summary>
+      <summary>Dark Style starts and ends the mode</summary>
     </key>
     <key name="trigger-night-light" type="b">
       <default>false</default>
-      <summary>Night Light starts and ends night mode</summary>
+      <summary>Night Light starts and ends the mode</summary>
     </key>
     <key name="trigger-feedback" type="as">
       <default>[]</default>
-      <summary>Feedback profiles that start night mode; empty for no trigger</summary>
-    </key>
-    <key name="screen-off-mode" type="s">
-      <choices>
-        <choice value="wake"/>
-        <choice value="wait"/>
-      </choices>
-      <default>'wake'</default>
-      <summary>How Night Light changes are made while the screen is off</summary>
-    </key>
-    <key name="autostart-requested" type="b">
-      <default>false</default>
-      <summary>Whether starting at login has been requested from the portal</summary>
-    </key>
-    <key name="settings-probe" type="s">
-      <default>''</default>
-      <summary>Written and read back at startup to check that settings reach the host</summary>
+      <summary>Feedback profiles that start the mode; empty for no trigger</summary>
     </key>
   </schema>
 </schemalist>

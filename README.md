@@ -1,10 +1,16 @@
 # NightManager
 
-NightManager keeps your phone from disturbing your sleep. At the evening time it
-switches to the night settings you choose, and in the morning it puts your day
-settings back. Built for the FuriLabs FLX1s with Phosh, and usable on GNOME.
+NightManager keeps your phone from disturbing your sleep. It switches to the
+settings you choose on a schedule, and when it's done it puts your day settings
+back. Built for the FuriLabs FLX1s with Phosh, and usable on GNOME.
 
-## What it changes at night
+## Modes
+
+Each mode has a name, a start and an end, the settings it changes, and its own
+manual triggers. Add as many as you like, for example one that turns on
+Night Light at sunset and another that silences the phone at bedtime.
+
+### What a mode can change
 
 * Night Light
 * Automatic brightness (ambient light sensor)
@@ -16,26 +22,35 @@ settings back. Built for the FuriLabs FLX1s with Phosh, and usable on GNOME.
 * Wallpaper: a picture, or none
 * Lock screen picture, or none
 
-Each one is optional. The values in effect when night mode starts are saved and
-put back when it ends. A night wallpaper is set for both the default and the
-dark style, so it shows whichever style is on. Chosen pictures are used where
-they are, so moving or deleting one leaves the wallpaper without it. With **Keep Theme Changes Made at Night** on, an accent,
-theme or icon change you make at night becomes the night value.
+Each one is optional. The value in effect when the first mode changing a
+setting starts is saved, and put back when the last one changing it ends. While
+several modes change the same setting, the one that started most recently
+wins; when it ends, the setting goes to the next most recent one's value. A
+mode starting also puts back any of its settings you changed by hand.
+
+A wallpaper is set for both the default and the dark style, so it shows
+whichever style is on. Chosen pictures are used where they are, so moving or
+deleting one leaves the wallpaper without it.
 
 Rows for features the device lacks (no feedbackd, no Night Light) are hidden.
 
-## When it runs
+### When a mode runs
 
-* **Schedule:** a start and an end time for each day, either of which can be off,
-  or Night Light's own schedule (sunset to sunrise, or its manual times).
+* **Start and end:** set times for each day, either of which can be off;
+  sunset or sunrise; or Night Light's own schedule. Sunset, sunrise and Night
+  Light's times can be moved earlier or later by a number of minutes.
+* **Location:** sunrise and sunset are worked out for the place set in
+  Preferences: the last one Location Services found, a city or town you search
+  for, or a latitude and longitude you enter. Without a known location, a mode set to sunset or sunrise
+  doesn't start or end on its own.
 * **Manual triggers:** Dark Style, Night Light, or a feedback profile changed
-  from the quick settings can start or end night mode. It stays that way until
-  the next scheduled change.
-* **The Night Mode switch** at the top of the window does the same.
+  from the quick settings can start or end the mode. It stays that way until
+  its next scheduled change.
+* **Start Now** and **End Now** on a mode's page do the same.
 
 Night Light changes while the screen is off can leave it stuck on some phones,
 so those either turn the screen on for about two seconds or wait for the
-screen to come on, as set in the app.
+screen to come on, as set in Preferences.
 
 ## Install
 
@@ -63,6 +78,11 @@ sudo apt remove nightmanager
 
 Then press **Check Again** in the app. If the old version was in night mode,
 its saved day settings are restored at the next scheduled end.
+
+### Moving from 0.1
+
+The single schedule becomes a mode named "Night" in the mode list, with the
+same times and settings. If it was running, it keeps running.
 
 ### If Night Light stops responding
 
@@ -119,3 +139,10 @@ are bundled because the GNOME runtime doesn't include them.
 
 * [FuriLabs](https://furilabs.com) for making the FLX1s, the first mobile Linux
   phone many of us have been able to comfortably (enjoyably even!) daily drive.
+
+## Credits
+
+Place names are from [GeoNames](https://www.geonames.org), licensed under the
+[Creative Commons Attribution 4.0 License](https://creativecommons.org/licenses/by/4.0/).
+`build-aux/update-places.py` rebuilds `data/places.tsv.xz` from their current
+data.

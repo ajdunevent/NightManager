@@ -124,14 +124,14 @@ impl Dialog {
             if let Some(row) = self.rows.borrow().iter().find(|r| r.key == day.key) {
                 (row.update)(&day.value);
                 row.widget
-                    .set_subtitle(if day.at_morning { "Restored when night ends" } else { "" });
+                    .set_subtitle(if day.at_morning { "Restored when its modes end" } else { "" });
             }
         }
         self.updating.set(false);
         self.group.set_description(Some(if self.client.is_none() {
             "The background service isn't running. Changes apply now."
         } else if days.iter().any(|d| d.at_morning) {
-            "Night mode is on. Settings it changed are restored with these values when it ends; the rest apply now."
+            "A setting is applied when no running mode is overriding its value. For settings not currently overridden by a running mode, changes are applied immediately."
         } else {
             "Changes apply now."
         }));

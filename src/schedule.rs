@@ -62,6 +62,13 @@ impl Weekly {
         self.events_around(now).into_iter().find(|e| e.at > *now)
     }
 
+    /// The first boundary of `kind` strictly after `now`.
+    pub fn next_of<Tz: TimeZone>(&self, kind: Boundary, now: &DateTime<Tz>) -> Option<Event<Tz>> {
+        self.events_around(now)
+            .into_iter()
+            .find(|e| e.at > *now && e.kind == kind)
+    }
+
     /// The latest boundary at or before `now`.
     pub fn last_at_or_before<Tz: TimeZone>(&self, now: &DateTime<Tz>) -> Option<Event<Tz>> {
         self.events_around(now).into_iter().rev().find(|e| e.at <= *now)
@@ -135,6 +142,14 @@ mod tests {
         let now = at("2026-11-17 20:30");
         assert_eq!(w.last_at_or_before(&now).unwrap().kind, Boundary::Start);
         assert_eq!(w.next_after(&now).unwrap().at, at("2026-11-18 07:00"));
+    }
+
+    #[test]
+    fn next_of_a_kind_skips_the_other() {
+        let w = weekdays_and_weekend();
+        let now = at("2026-11-17 19:00");
+        assert_eq!(w.next_of(Boundary::End, &now).unwrap().at, at("2026-11-18 07:00"));
+        assert_eq!(w.next_of(Boundary::Start, &now).unwrap().at, at("2026-11-17 20:30"));
     }
 
     #[test]

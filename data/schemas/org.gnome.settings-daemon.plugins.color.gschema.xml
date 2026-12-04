@@ -17,5 +17,8 @@
     <key name="night-light-schedule-to" type="d">
       <default>6.00</default>
     </key>
+    <key name="night-light-last-coordinates" type="(dd)">
+      <default>(91,181)</default>
+    </key>
   </schema>
 </schemalist>

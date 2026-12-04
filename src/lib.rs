@@ -9,6 +9,7 @@ pub mod schedule;
 pub mod screen;
 pub mod state;
 pub mod status;
+pub mod sun;
 pub mod themes;
 pub mod triggers;
 pub mod wake_timer;

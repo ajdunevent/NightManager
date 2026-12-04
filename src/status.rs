@@ -17,7 +17,7 @@ pub const DAYS: [&str; 7] = [
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status {
-    pub active: bool,
+    pub running: bool,
     /// Unix time of the next boundary, 0 for none.
     pub next_change: i64,
     pub next_is_start: bool,
@@ -26,19 +26,12 @@ pub struct Status {
 }
 
 impl Status {
-    /// "until sunrise (07:12)", "starts at 21:30 tomorrow" and the like.
-    pub fn detail(&self, today: NaiveDate, clock_24h: bool) -> String {
+    /// "sunrise tomorrow (07:12)", "21:30 on Friday" and the like.
+    fn when(&self, today: NaiveDate, clock_24h: bool) -> Option<String> {
         let at = (self.next_change != 0)
             .then(|| DateTime::from_timestamp(self.next_change, 0))
-            .flatten()
-            .map(|at| at.with_timezone(&Local));
-        let Some(at) = at else {
-            return if self.active {
-                "until turned off".into()
-            } else {
-                "no scheduled start".into()
-            };
-        };
+            .flatten()?
+            .with_timezone(&Local);
         let day = match (at.date_naive() - today).num_days() {
             0 => String::new(),
             1 => " tomorrow".into(),
@@ -49,13 +42,24 @@ impl Status {
         } else {
             at.format("%-I:%M %p").to_string()
         };
-        let when = if self.next_is_solar {
+        Some(if self.next_is_solar {
             let sun = if self.next_is_start { "sunset" } else { "sunrise" };
             format!("{sun}{day} ({time})")
         } else {
             format!("{time}{day}")
+        })
+    }
+
+    /// "until sunrise (07:12)", "starts at 21:30 tomorrow" and the like.
+    pub fn detail(&self, today: NaiveDate, clock_24h: bool) -> String {
+        let Some(when) = self.when(today, clock_24h) else {
+            return if self.running {
+                "until turned off".into()
+            } else {
+                "no scheduled start".into()
+            };
         };
-        match (self.active, self.next_is_start) {
+        match (self.running, self.next_is_start) {
             (true, false) => format!("until {when}"),
             (false, true) => format!("starts at {when}"),
             (true, true) => format!("next start at {when}"),
@@ -63,10 +67,15 @@ impl Status {
         }
     }
 
-    /// The portal's status line.
-    pub fn message(&self, today: NaiveDate, clock_24h: bool) -> String {
-        let state = if self.active { "on" } else { "off" };
-        format!("Night Mode {state} · {}", self.detail(today, clock_24h))
+    /// The part of the portal's status line for one mode, if it has one.
+    fn brief(&self, name: &str, today: NaiveDate, clock_24h: bool) -> Option<String> {
+        let when = self.when(today, clock_24h);
+        match (self.running, when) {
+            (true, Some(when)) if !self.next_is_start => Some(format!("{name} until {when}")),
+            (true, _) => Some(format!("{name} on")),
+            (false, Some(when)) if self.next_is_start => Some(format!("{name} at {when}")),
+            (false, _) => None,
+        }
     }
 
     /// Whether the text names a day, which goes stale at midnight.
@@ -76,6 +85,30 @@ impl Status {
                 .is_some_and(|at| at.with_timezone(&Local).date_naive() != today)
     }
 }
+
+/// The portal's status line: running modes first, then the next to start,
+/// as many as fit.
+pub fn summary(items: &[(&str, Status)], today: NaiveDate, clock_24h: bool) -> String {
+    let mut ordered: Vec<&(&str, Status)> = items.iter().collect();
+    ordered.sort_by_key(|(_, s)| (!s.running, s.next_change == 0, s.next_change));
+    let mut out = String::new();
+    for (name, status) in ordered {
+        let Some(part) = status.brief(name, today, clock_24h) else {
+            continue;
+        };
+        let joined = if out.is_empty() { part } else { format!("{out} · {part}") };
+        if joined.chars().count() > PORTAL_LIMIT {
+            break;
+        }
+        out = joined;
+    }
+    if out.is_empty() {
+        out = if items.is_empty() { "No modes" } else { "Nothing scheduled" }.into();
+    }
+    out
+}
+
+const PORTAL_LIMIT: usize = 96;
 
 /// The host's clock-format setting, if its schema is installed.
 pub fn clock_settings() -> Option<gio::Settings> {
@@ -102,9 +135,9 @@ mod tests {
         NaiveDate::from_ymd_opt(2026, 11, 25).unwrap()
     }
 
-    fn status(active: bool, next_change: i64, next_is_start: bool, next_is_solar: bool) -> Status {
+    fn status(running: bool, next_change: i64, next_is_start: bool, next_is_solar: bool) -> Status {
         Status {
-            active,
+            running,
             next_change,
             next_is_start,
             next_is_solar,
@@ -114,10 +147,10 @@ mod tests {
     #[test]
     fn plain_times() {
         let s = status(false, at(25, 21, 30), true, false);
-        assert_eq!(s.message(today(), true), "Night Mode off · starts at 21:30");
+        assert_eq!(s.detail(today(), true), "starts at 21:30");
         assert_eq!(s.detail(today(), false), "starts at 9:30 PM");
         let s = status(true, at(26, 7, 5), false, false);
-        assert_eq!(s.message(today(), true), "Night Mode on · until 07:05 tomorrow");
+        assert_eq!(s.detail(today(), true), "until 07:05 tomorrow");
         assert_eq!(s.detail(today(), false), "until 7:05 AM tomorrow");
     }
 
@@ -139,7 +172,7 @@ mod tests {
 
     #[test]
     fn unscheduled() {
-        assert_eq!(status(true, 0, false, false).message(today(), true), "Night Mode on · until turned off");
+        assert_eq!(status(true, 0, false, false).detail(today(), true), "until turned off");
         assert_eq!(status(false, 0, false, false).detail(today(), true), "no scheduled start");
         assert!(!status(false, 0, false, false).names_day(today()));
     }
@@ -151,8 +184,26 @@ mod tests {
     }
 
     #[test]
-    fn fits_the_portal_limit() {
-        let s = status(false, at(29, 23, 59), false, true);
-        assert!(s.message(today(), false).chars().count() <= 96);
+    fn summary_lists_running_then_upcoming() {
+        let items = [
+            ("Bedtime", status(false, at(25, 22, 30), true, false)),
+            ("Evening", status(true, at(26, 7, 12), false, true)),
+            ("Weekend", status(false, at(26, 9, 0), false, false)),
+        ];
+        assert_eq!(
+            summary(&items, today(), true),
+            "Evening until sunrise tomorrow (07:12) · Bedtime at 22:30"
+        );
+        assert_eq!(summary(&[], today(), true), "No modes");
+        assert_eq!(summary(&items[2..], today(), true), "Nothing scheduled");
+    }
+
+    #[test]
+    fn summary_fits_the_portal_limit() {
+        let long = "A mode with a rather long name";
+        let items: Vec<_> = (0..5).map(|_| (long, status(true, at(29, 23, 59), false, true))).collect();
+        let text = summary(&items, today(), false);
+        assert!(text.chars().count() <= PORTAL_LIMIT);
+        assert!(text.starts_with(long));
     }
 }

@@ -8,23 +8,16 @@ pub struct Client {
     proxy: gio::DBusProxy,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Status {
-    pub active: bool,
-    pub next_change: i64,
-    pub next_is_start: bool,
-    pub next_is_solar: bool,
     pub legacy_installed: bool,
+    /// Per mode ID.
+    pub modes: Vec<(String, nightmanager::status::Status)>,
 }
 
 impl Status {
-    pub fn schedule(&self) -> nightmanager::status::Status {
-        nightmanager::status::Status {
-            active: self.active,
-            next_change: self.next_change,
-            next_is_start: self.next_is_start,
-            next_is_solar: self.next_is_solar,
-        }
+    pub fn mode(&self, id: &str) -> Option<nightmanager::status::Status> {
+        self.modes.iter().find(|(i, _)| i == id).map(|(_, s)| *s)
     }
 }
 
@@ -49,16 +42,25 @@ impl Client {
                 .and_then(|v| v.get::<bool>())
                 .unwrap_or(false)
         };
+        let modes = self
+            .proxy
+            .cached_property("Modes")
+            .and_then(|v| v.get::<Vec<(String, bool, i64, bool, bool)>>())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, running, next_change, next_is_start, next_is_solar)| {
+                let status = nightmanager::status::Status {
+                    running,
+                    next_change,
+                    next_is_start,
+                    next_is_solar,
+                };
+                (id, status)
+            })
+            .collect();
         Status {
-            active: b("Active"),
-            next_change: self
-                .proxy
-                .cached_property("NextChange")
-                .and_then(|v| v.get::<i64>())
-                .unwrap_or(0),
-            next_is_start: b("NextIsStart"),
-            next_is_solar: b("NextIsSolar"),
             legacy_installed: b("LegacyInstalled"),
+            modes,
         }
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "nightmanager"
-version = "0.1.5"
+version = "0.2.0"
 edition = "2021"
 authors = ["AJ Dunevent"]
 license = "GPL-3.0-or-later"
@@ -31,6 +31,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 gtk = { version = "0.9", package = "gtk4", features = ["v4_10"] }
 adw = { version = "0.7", package = "libadwaita", features = ["v1_5"] }
+xz2 = "0.1.7"
+unicode-normalization = "0.1.26"
 
 [profile.release]
 lto = true

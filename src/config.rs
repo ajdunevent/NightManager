@@ -7,6 +7,9 @@ pub const APP_ID: &str = "net.dunevent.NightManager";
 pub const DAEMON_BUS_NAME: &str = "net.dunevent.NightManager.Daemon";
 pub const DAEMON_OBJECT_PATH: &str = "/net/dunevent/NightManager/Daemon";
 pub const DAEMON_INTERFACE: &str = "net.dunevent.NightManager.Daemon";
+pub const MODE_SCHEMA: &str = "net.dunevent.NightManager.Mode";
+/// The mode made from the schedule of versions before 0.2.0.
+pub const MIGRATED_ID: &str = "night";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Picture {
@@ -112,11 +115,24 @@ impl FeedbackSet {
     }
 }
 
+/// What a mode's start or end follows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ScheduleSource {
+pub enum EdgeSource {
     #[default]
-    Custom,
+    Time,
+    /// Sunset for the start, sunrise for the end.
+    Sun,
     NightLight,
+}
+
+impl EdgeSource {
+    fn parse(s: &str) -> EdgeSource {
+        match s {
+            "sunset" | "sunrise" => EdgeSource::Sun,
+            "night-light" => EdgeSource::NightLight,
+            _ => EdgeSource::Time,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -126,8 +142,11 @@ pub enum ScreenOffMode {
     WaitForScreen,
 }
 
+/// One mode: when it runs, what it changes and what triggers it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
+    pub id: String,
+    pub name: String,
     pub night_light: bool,
     pub ambient_light: bool,
     pub dark_style: bool,
@@ -137,15 +156,100 @@ pub struct Config {
     pub feedback_level: Option<FeedbackProfile>,
     pub wallpaper: Option<Picture>,
     pub lock_screen: Option<Picture>,
-    pub save_theme_changes: bool,
-    pub schedule_source: ScheduleSource,
+    pub start_source: EdgeSource,
+    pub start_offset: i32,
+    pub end_source: EdgeSource,
+    pub end_offset: i32,
     /// Monday first. `None` is a day without that boundary.
     pub evening: [Option<NaiveTime>; 7],
     pub morning: [Option<NaiveTime>; 7],
     pub trigger_dark_style: bool,
     pub trigger_night_light: bool,
     pub trigger_feedback: FeedbackSet,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AppConfig {
+    /// In display order.
+    pub modes: Vec<Config>,
     pub screen_off_mode: ScreenOffMode,
+    pub manual_location: Option<(f64, f64)>,
+}
+
+impl AppConfig {
+    pub fn load(settings: &gio::Settings) -> AppConfig {
+        AppConfig {
+            modes: settings
+                .strv("modes")
+                .iter()
+                .map(|id| Config::load(id.as_str(), &mode_settings(id.as_str())))
+                .collect(),
+            screen_off_mode: match settings.string("screen-off-mode").as_str() {
+                "wait" => ScreenOffMode::WaitForScreen,
+                _ => ScreenOffMode::WakeBriefly,
+            },
+            manual_location: (settings.string("location") == "manual")
+                .then(|| (settings.double("latitude"), settings.double("longitude"))),
+        }
+    }
+
+    pub fn mode(&self, id: &str) -> Option<&Config> {
+        self.modes.iter().find(|c| c.id == id)
+    }
+}
+
+pub fn mode_settings(id: &str) -> gio::Settings {
+    gio::Settings::with_path(MODE_SCHEMA, &format!("/net/dunevent/NightManager/modes/{id}/"))
+}
+
+/// A new mode ID: dconf path elements allow only some characters.
+pub fn new_mode_id() -> String {
+    glib::uuid_string_random().replace('-', "")
+}
+
+/// Moves the single schedule of versions before 0.2.0 into the mode list.
+pub fn migrate(settings: &gio::Settings) {
+    if settings.boolean("modes-migrated") {
+        return;
+    }
+    tracing::info!("moving the schedule into the mode list");
+    let target = mode_settings(MIGRATED_ID);
+    for key in [
+        "night-light",
+        "ambient-light",
+        "dark-style",
+        "gtk-theme",
+        "accent-color",
+        "icon-theme",
+        "feedback-level",
+        "wallpaper",
+        "wallpaper-image",
+        "lock-screen",
+        "lock-screen-image",
+        "evening-times",
+        "morning-times",
+        "evening-same",
+        "morning-same",
+        "trigger-dark-style",
+        "trigger-night-light",
+        "trigger-feedback",
+    ] {
+        if let Err(err) = target.set_value(key, &settings.value(key)) {
+            tracing::warn!(%err, key, "moving a setting failed");
+        }
+    }
+    let night_light = settings.string("schedule-source") == "night-light";
+    let results = [
+        target.set_string("name", "Night"),
+        target.set_string("start-source", if night_light { "night-light" } else { "time" }),
+        target.set_string("end-source", if night_light { "night-light" } else { "time" }),
+        settings.set_strv("modes", [MIGRATED_ID]),
+        settings.set_boolean("modes-migrated", true),
+    ];
+    for err in results.into_iter().filter_map(Result::err) {
+        tracing::warn!(%err, "moving the mode failed");
+    }
+    gio::Settings::sync();
 }
 
 impl Config {
@@ -184,12 +288,14 @@ impl Config {
         out
     }
 
-    pub fn load(settings: &gio::Settings) -> Config {
+    pub fn load(id: &str, settings: &gio::Settings) -> Config {
         let opt = |key: &str| {
             let s = settings.string(key);
             (!s.is_empty()).then(|| s.to_string())
         };
         Config {
+            id: id.to_string(),
+            name: settings.string("name").to_string(),
             night_light: settings.boolean("night-light"),
             ambient_light: settings.boolean("ambient-light"),
             dark_style: settings.boolean("dark-style"),
@@ -199,11 +305,10 @@ impl Config {
             feedback_level: FeedbackProfile::parse(&settings.string("feedback-level")),
             wallpaper: picture(settings, "wallpaper", "wallpaper-image"),
             lock_screen: picture(settings, "lock-screen", "lock-screen-image"),
-            save_theme_changes: settings.boolean("save-theme-changes"),
-            schedule_source: match settings.string("schedule-source").as_str() {
-                "night-light" => ScheduleSource::NightLight,
-                _ => ScheduleSource::Custom,
-            },
+            start_source: EdgeSource::parse(&settings.string("start-source")),
+            start_offset: settings.int("start-offset"),
+            end_source: EdgeSource::parse(&settings.string("end-source")),
+            end_offset: settings.int("end-offset"),
             evening: parse_times(&settings.strv("evening-times")),
             morning: parse_times(&settings.strv("morning-times")),
             trigger_dark_style: settings.boolean("trigger-dark-style"),
@@ -211,10 +316,6 @@ impl Config {
             trigger_feedback: FeedbackSet::from_strs(
                 settings.strv("trigger-feedback").iter().map(|s| s.as_str()),
             ),
-            screen_off_mode: match settings.string("screen-off-mode").as_str() {
-                "wait" => ScreenOffMode::WaitForScreen,
-                _ => ScreenOffMode::WakeBriefly,
-            },
         }
     }
 }
@@ -227,15 +328,6 @@ fn picture(settings: &gio::Settings, mode_key: &str, image_key: &str) -> Option<
             (!uri.is_empty()).then(|| Picture::Image(uri.into()))
         }
         "blank" => Some(Picture::Blank),
-        _ => None,
-    }
-}
-
-pub fn theme_setting_key(key: HostKey) -> Option<&'static str> {
-    match key {
-        HostKey::GtkTheme => Some("gtk-theme"),
-        HostKey::AccentColor => Some("accent-color"),
-        HostKey::IconTheme => Some("icon-theme"),
         _ => None,
     }
 }

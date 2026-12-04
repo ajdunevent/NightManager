@@ -70,11 +70,6 @@ impl HostKey {
         }
     }
 
-    /// Theme keys whose night value can follow changes the user makes at night.
-    pub fn is_theme(self) -> bool {
-        matches!(self, HostKey::GtkTheme | HostKey::AccentColor | HostKey::IconTheme)
-    }
-
     /// GSettings key names repeat across schemas (`picture-uri`).
     pub fn name(self) -> &'static str {
         match self {

@@ -14,7 +14,7 @@ pub fn group(settings: &gio::Settings, toasts: &adw::ToastOverlay) -> adw::Prefe
     let group = adw::PreferencesGroup::builder()
         .title("Manual Triggers")
         .description(
-            "Changing these from the quick settings starts or ends night mode until the next scheduled change.",
+            "Changing these from the quick settings starts or ends this mode until its next scheduled change.",
         )
         .build();
     group.add(&rows::switch(s, "trigger-dark-style", "Dark Style"));

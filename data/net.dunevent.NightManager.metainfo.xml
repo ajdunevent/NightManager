@@ -14,15 +14,16 @@
   <update_contact>aj@dunevent.net</update_contact>
   <description>
     <p>
-      NightManager keeps a phone from disturbing your sleep. At the evening time
-      it switches to the night settings you choose, and in the morning it puts
-      your day settings back.
+      NightManager keeps a phone from disturbing your sleep. It switches to the
+      settings you choose on a schedule, and when it's done it puts your day
+      settings back.
     </p>
     <ul>
       <li>Night Light, automatic brightness, dark style, accent color, GTK3 theme and icon theme</li>
       <li>Quiet or Silent feedback</li>
-      <li>Per-day start and end times, or Night Light's own schedule</li>
-      <li>Start or end night mode early from the quick settings</li>
+      <li>Several modes, each with its own settings and schedule</li>
+      <li>Per-day times, sunset and sunrise, or Night Light's own schedule</li>
+      <li>Start or end a mode early from the quick settings</li>
     </ul>
   </description>
   <launchable type="desktop-id">net.dunevent.NightManager.desktop</launchable>
@@ -36,6 +37,18 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.0" date="2026-12-03">
+      <description>
+        <p>NightManager now runs several modes, each with its own settings, schedule, and triggers.</p>
+        <ul>
+          <li>Modes can start at sunset and end at sunrise, with an offset in minutes, for your location, a city or town you search for, or coordinates you enter</li>
+          <li>When modes overlap, the one that started most recently wins, and day settings come back when the last one ends</li>
+          <li>The existing schedule becomes a mode named Night</li>
+          <li>Background and screen-off options moved to a new Preferences window</li>
+          <li>Theme changes made while a mode runs are no longer kept as its values</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.5" date="2026-11-25">
       <description>
         <ul>

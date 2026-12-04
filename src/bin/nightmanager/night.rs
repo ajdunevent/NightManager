@@ -1,4 +1,4 @@
-//! The At Night group.
+//! A mode's Changes group.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use crate::rows::{self, Choice};
 
 pub fn group(settings: &gio::Settings) -> adw::PreferencesGroup {
     let s = settings;
-    let group = adw::PreferencesGroup::builder().title("At Night").build();
+    let group = adw::PreferencesGroup::builder().title("Changes").build();
 
     let night_light = rows::switch(s, "night-light", "Night Light");
     let ambient = rows::switch(s, "ambient-light", "Automatic Brightness");
@@ -45,8 +45,6 @@ pub fn group(settings: &gio::Settings) -> adw::PreferencesGroup {
             ("silent".into(), "Silent".into()),
         ],
     );
-    let keep = rows::switch(s, "save-theme-changes", "Keep Theme Changes Made at Night");
-    keep.set_subtitle("Accent, theme and icon changes made at night become the night values");
 
     accent.row.set_visible(!themes::accent_colors().is_empty());
     group.add(&night_light);
@@ -58,7 +56,6 @@ pub fn group(settings: &gio::Settings) -> adw::PreferencesGroup {
     group.add(&feedback.row);
     picture_rows(&group, s, "wallpaper", "Wallpaper", "wallpaper-image");
     picture_rows(&group, s, "lock-screen", "Lock Screen", "lock-screen-image");
-    group.add(&keep);
 
     let feedback = feedback.row.clone();
     glib::spawn_future_local(async move {

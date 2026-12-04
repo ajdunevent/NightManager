@@ -1,47 +1,85 @@
-//! The Schedule group.
+//! A mode's Starts and Ends groups.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use chrono::NaiveTime;
+use chrono::{Datelike, Local, NaiveTime};
 use nightmanager::config::{format_time, parse_time};
 use nightmanager::keys::COLOR_SCHEMA;
 use nightmanager::schedule::hours_to_time;
-use nightmanager::status::DAYS;
+use nightmanager::status::{self, DAYS};
 
 use crate::rows::{self, Choice};
 use crate::time_row::time_row;
 
-pub fn group(settings: &gio::Settings) -> adw::PreferencesGroup {
+pub struct Edge {
+    pub title: &'static str,
+    pub source_key: &'static str,
+    pub offset_key: &'static str,
+    pub times_key: &'static str,
+    pub same_key: &'static str,
+    /// The source value and label for the sun: sunset or sunrise.
+    pub sun: (&'static str, &'static str),
+    pub start: bool,
+}
+
+pub const START: Edge = Edge {
+    title: "Starts",
+    source_key: "start-source",
+    offset_key: "start-offset",
+    times_key: "evening-times",
+    same_key: "evening-same",
+    sun: ("sunset", "Sunset"),
+    start: true,
+};
+
+pub const END: Edge = Edge {
+    title: "Ends",
+    source_key: "end-source",
+    offset_key: "end-offset",
+    times_key: "morning-times",
+    same_key: "morning-same",
+    sun: ("sunrise", "Sunrise"),
+    start: false,
+};
+
+/// The Starts or Ends group of a mode.
+pub fn group(settings: &gio::Settings, app_settings: &gio::Settings, edge: &Edge) -> adw::PreferencesGroup {
     let s = settings;
-    let group = adw::PreferencesGroup::builder().title("Schedule").build();
+    let group = adw::PreferencesGroup::builder().title(edge.title).build();
     let source = Choice::bound(
         s,
-        "schedule-source",
-        "Times From",
+        edge.source_key,
+        "At",
         vec![
-            ("custom".into(), "Custom".into()),
+            ("time".into(), "Set Times".into()),
+            (edge.sun.0.into(), edge.sun.1.into()),
             ("night-light".into(), "Night Light Schedule".into()),
         ],
     );
-    let starts = times_expander(s, "Starts", "evening-times", "evening-same");
-    let ends = times_expander(s, "Ends", "morning-times", "morning-same");
+    let times = times_expander(s, "Times", edge.times_key, edge.same_key);
     let follows = adw::ActionRow::builder().title("Night Light Schedule").build();
+    let offset = adw::SpinRow::with_range(-240.0, 240.0, 5.0);
+    offset.set_title("Offset");
+    offset.set_subtitle("Minutes; negative is earlier");
+    s.bind(edge.offset_key, &offset, "value").build();
 
     let color = gio::SettingsSchemaSource::default()
         .and_then(|src| src.lookup(COLOR_SCHEMA, true))
         .map(|_| gio::Settings::new(COLOR_SCHEMA));
+    let start = edge.start;
     let describe = {
         let (follows, color) = (follows.clone(), color.clone());
         move || {
             let text = match &color {
-                Some(c) if c.boolean("night-light-schedule-automatic") => "Sunset to sunrise".to_string(),
-                Some(c) => format!(
-                    "{} to {}",
-                    format_time(hours_to_time(c.double("night-light-schedule-from"))),
-                    format_time(hours_to_time(c.double("night-light-schedule-to")))
-                ),
+                Some(c) if c.boolean("night-light-schedule-automatic") => {
+                    if start { "At sunset" } else { "At sunrise" }.to_string()
+                }
+                Some(c) => {
+                    let key = if start { "night-light-schedule-from" } else { "night-light-schedule-to" };
+                    format!("At {}", format_time(hours_to_time(c.double(key))))
+                }
                 None => "Night Light isn't available".to_string(),
             };
             follows.set_subtitle(&text);
@@ -52,14 +90,57 @@ pub fn group(settings: &gio::Settings) -> adw::PreferencesGroup {
         c.connect_changed(None, move |_, _| describe());
     }
 
-    rows::show_when(s, "schedule-source", "custom", &starts);
-    rows::show_when(s, "schedule-source", "custom", &ends);
-    rows::show_when(s, "schedule-source", "night-light", &follows);
+    let visibility = {
+        let (times, follows, offset) = (times.clone(), follows.clone(), offset.clone());
+        move |source: &str| {
+            times.set_visible(source == "time");
+            follows.set_visible(source == "night-light");
+            offset.set_visible(source != "time");
+        }
+    };
+    visibility(&s.string(edge.source_key));
+    s.connect_changed(Some(edge.source_key), move |s, k| visibility(&s.string(k)));
+
+    let preview = {
+        let (row, s, app, held) = (source.row.clone(), s.clone(), app_settings.clone(), color.clone());
+        let (source_key, offset_key, sun) = (edge.source_key, edge.offset_key, edge.sun.0);
+        let clock = status::clock_settings();
+        move || {
+            let _ = &held;
+            if s.string(source_key) != sun {
+                row.set_subtitle("");
+                return;
+            }
+            let today = Local::now().date_naive();
+            let hours = nightmanager::sun::coordinates(&app).and_then(|at| {
+                nightmanager::sun::week(today, at, start, s.int(offset_key))
+                    [today.weekday().num_days_from_monday() as usize]
+            });
+            let text = match hours.and_then(hours_to_time) {
+                Some(t) if status::clock_24h(clock.as_ref()) => format!("Today at {}", t.format("%H:%M")),
+                Some(t) => format!("Today at {}", t.format("%-I:%M %p")),
+                None => "Location unknown: set it in Preferences".to_string(),
+            };
+            row.set_subtitle(&text);
+        }
+    };
+    preview();
+    for key in [edge.source_key, edge.offset_key] {
+        let preview = preview.clone();
+        s.connect_changed(Some(key), move |_, _| preview());
+    }
+    for key in ["location", "latitude", "longitude"] {
+        let preview = preview.clone();
+        app_settings.connect_changed(Some(key), move |_, _| preview());
+    }
+    if let Some(c) = &color {
+        c.connect_changed(Some("night-light-last-coordinates"), move |_, _| preview());
+    }
 
     group.add(&source.row);
-    group.add(&starts);
-    group.add(&ends);
+    group.add(&times);
     group.add(&follows);
+    group.add(&offset);
     group
 }
 

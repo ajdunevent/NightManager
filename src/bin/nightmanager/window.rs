@@ -1,23 +1,17 @@
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use chrono::Local;
 use nightmanager::config::APP_ID;
-use nightmanager::status;
 
 use crate::client::{Client, Status};
-use crate::rows;
+use crate::modes::{ClientCell, List};
 
 struct Ui {
-    client: RefCell<Option<Client>>,
+    client: ClientCell,
     toasts: adw::ToastOverlay,
     banner: adw::Banner,
-    page: adw::PreferencesPage,
-    status_row: adw::SwitchRow,
-    clock: Option<gio::Settings>,
-    /// Set while the status row shows the daemon's state, so it isn't sent back.
-    quiet: Cell<bool>,
+    content: adw::PreferencesPage,
+    modes: Rc<List>,
 }
 
 impl Ui {
@@ -30,81 +24,33 @@ impl Ui {
     }
 
     fn show_status(&self, status: Status) {
-        self.quiet.set(true);
-        self.status_row.set_active(status.active);
-        self.quiet.set(false);
-        let detail = status
-            .schedule()
-            .detail(Local::now().date_naive(), status::clock_24h(self.clock.as_ref()));
-        self.status_row.set_subtitle(&rows::capitalize(&detail));
         self.banner.set_revealed(status.legacy_installed);
-        self.page.set_sensitive(!status.legacy_installed);
-    }
-
-    fn toggle_night(self: &Rc<Self>, on: bool) {
-        let Some(client) = self.client() else { return };
-        let ui = self.clone();
-        glib::spawn_future_local(async move {
-            let method = if on { "StartNight" } else { "EndNight" };
-            if client.call(method).await.is_none() {
-                ui.show_status(client.status());
-                ui.toast("The background service didn't respond");
-            }
-        });
+        self.content.set_sensitive(!status.legacy_installed);
+        self.modes.show(status);
     }
 }
 
 pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let settings = gio::Settings::new(APP_ID);
+    let client: ClientCell = Rc::default();
 
-    let status_row = adw::SwitchRow::builder()
-        .title("Night Mode")
-        .subtitle("Connecting…")
-        .build();
     let banner = adw::Banner::builder()
         .title("Remove the old package to start: sudo apt remove nightmanager")
         .button_label("Check Again")
         .build();
-    let page = adw::PreferencesPage::new();
     let toasts = adw::ToastOverlay::new();
+    let nav = adw::NavigationView::new();
+    let modes = List::new(&settings, &nav, &toasts, &client);
+
 
     let ui = Rc::new(Ui {
-        client: RefCell::default(),
+        client: client.clone(),
         toasts: toasts.clone(),
         banner: banner.clone(),
-        page: page.clone(),
-        status_row: status_row.clone(),
-        clock: status::clock_settings(),
-        quiet: Cell::new(false),
+        content: modes.page().clone(),
+        modes,
     });
-    if let Some(clock) = &ui.clock {
-        let weak = Rc::downgrade(&ui);
-        clock.connect_changed(Some("clock-format"), move |_, _| {
-            if let Some(ui) = weak.upgrade() {
-                if let Some(client) = ui.client() {
-                    ui.show_status(client.status());
-                }
-            }
-        });
-    }
 
-    let status_group = adw::PreferencesGroup::new();
-    status_group.add(&status_row);
-    page.add(&status_group);
-    page.add(&crate::night::group(&settings));
-    page.add(&crate::schedule::group(&settings));
-    page.add(&crate::triggers::group(&settings, &toasts));
-    page.add(&crate::screen_off::group(&settings));
-    page.add(&crate::background::group(&settings, &toasts));
-
-    status_row.connect_active_notify({
-        let ui = ui.clone();
-        move |row| {
-            if !ui.quiet.get() {
-                ui.toggle_night(row.is_active());
-            }
-        }
-    });
     banner.connect_button_clicked({
         let ui = ui.clone();
         move |_| {
@@ -124,6 +70,7 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
     });
 
     let primary_menu = gio::Menu::new();
+    primary_menu.append(Some("Preferences"), Some("app.preferences"));
     primary_menu.append(Some("Daytime Settings…"), Some("app.daytime"));
     primary_menu.append(Some("About NightManager"), Some("app.about"));
     primary_menu.append(Some("Quit"), Some("app.quit"));
@@ -138,18 +85,25 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
     let content = adw::ToolbarView::new();
     content.add_top_bar(&header);
     content.add_top_bar(&banner);
-    toasts.set_child(Some(&page));
-    content.set_content(Some(&toasts));
+    content.set_content(Some(ui.modes.page()));
+    let root = adw::NavigationPage::builder()
+        .title("NightManager")
+        .tag("root")
+        .child(&content)
+        .build();
+    nav.add(&root);
+    toasts.set_child(Some(&nav));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("NightManager")
         .default_width(400)
         .default_height(720)
-        .content(&content)
+        .content(&toasts)
         .build();
     window.set_size_request(360, 294);
-    add_actions(app, &window, &ui);
+    add_actions(app, &window, &ui, &settings);
+    crate::background::first_launch(&settings, &toasts);
 
     glib::spawn_future_local({
         let ui = ui.clone();
@@ -167,8 +121,7 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
                 }
                 Err(err) => {
                     tracing::error!(%err, "daemon unavailable");
-                    ui.status_row.set_subtitle("Background service unavailable");
-                    ui.status_row.set_sensitive(false);
+                    ui.toast("Background service unavailable");
                 }
             }
         }
@@ -176,7 +129,15 @@ pub fn build(app: &adw::Application) -> adw::ApplicationWindow {
     window
 }
 
-fn add_actions(app: &adw::Application, window: &adw::ApplicationWindow, ui: &Rc<Ui>) {
+fn add_actions(app: &adw::Application, window: &adw::ApplicationWindow, ui: &Rc<Ui>, settings: &gio::Settings) {
+    let preferences = gio::SimpleAction::new("preferences", None);
+    preferences.connect_activate({
+        let (window, settings) = (window.clone(), settings.clone());
+        move |_, _| crate::preferences::show(&window, &settings)
+    });
+    app.add_action(&preferences);
+    app.set_accels_for_action("app.preferences", &["<Control>comma"]);
+
     let daytime = gio::SimpleAction::new("daytime", None);
     daytime.connect_activate({
         let window = window.clone();
@@ -198,17 +159,29 @@ fn add_actions(app: &adw::Application, window: &adw::ApplicationWindow, ui: &Rc<
     // Quit also stops the daemon; opening the app or logging in starts it.
     let quit = gio::SimpleAction::new("quit", None);
     quit.connect_activate({
-        let app = app.clone();
+        let (app, window) = (app.clone(), window.clone());
         let ui = Rc::downgrade(ui);
         move |_, _| {
-            let app = app.clone();
-            let client = ui.upgrade().and_then(|ui| ui.client());
-            glib::spawn_future_local(async move {
-                if let Some(client) = client {
-                    client.call_timeout("Quit", None, 3000).await;
-                }
-                app.quit();
+            let dialog = adw::AlertDialog::new(
+                Some("Quit NightManager?"),
+                Some("Modes won't start or end until you open it again."),
+            );
+            dialog.add_responses(&[("cancel", "_Cancel"), ("quit", "_Quit")]);
+            dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            let (app, ui) = (app.clone(), ui.clone());
+            dialog.connect_response(Some("quit"), move |_, _| {
+                let app = app.clone();
+                let client = ui.upgrade().and_then(|ui| ui.client());
+                glib::spawn_future_local(async move {
+                    if let Some(client) = client {
+                        client.call_timeout("Quit", None, 3000).await;
+                    }
+                    app.quit();
+                });
             });
+            dialog.present(Some(&window));
         }
     });
     app.add_action(&quit);
@@ -232,5 +205,11 @@ fn show_about(parent: &adw::ApplicationWindow) {
         .build();
     about.add_link("Donate", "https://dunevent.net/donate");
     about.add_acknowledgement_section(Some("With thanks to"), &["FuriLabs — for the FLX1s"]);
+    about.add_legal_section(
+        "Place Names",
+        Some("GeoNames, https://www.geonames.org"),
+        gtk::License::Custom,
+        Some("Licensed under the <a href=\"https://creativecommons.org/licenses/by/4.0/\">Creative Commons Attribution 4.0 License</a>."),
+    );
     about.present();
 }

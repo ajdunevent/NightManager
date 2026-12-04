@@ -1,15 +1,15 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveTime};
 use gio::prelude::*;
 
 use crate::capabilities::Capabilities;
 use crate::config::{
-    theme_setting_key, times_to_strv, Config, ScheduleSource, ScreenOffMode, APP_ID,
-    DAEMON_INTERFACE, DAEMON_OBJECT_PATH,
+    mode_settings, times_to_strv, AppConfig, Config, EdgeSource,
+    ScreenOffMode, APP_ID, DAEMON_INTERFACE, DAEMON_OBJECT_PATH, MIGRATED_ID,
 };
 use crate::host::Host;
 use crate::keys::{parse_value, print_value, HostKey, COLOR_SCHEMA};
@@ -25,8 +25,14 @@ const INTROSPECTION: &str = r#"
 <node>
   <interface name="net.dunevent.NightManager.Daemon">
     <method name="Reload"/>
-    <method name="StartNight"/>
-    <method name="EndNight"/>
+    <method name="StartAll"/>
+    <method name="EndAll"/>
+    <method name="StartMode">
+      <arg name="id" type="s" direction="in"/>
+    </method>
+    <method name="EndMode">
+      <arg name="id" type="s" direction="in"/>
+    </method>
     <method name="Quit"/>
     <method name="GetDaytime">
       <arg name="values" type="a(svb)" direction="out"/>
@@ -40,11 +46,12 @@ const INTROSPECTION: &str = r#"
     <method name="CheckLegacy">
       <arg name="installed" type="b" direction="out"/>
     </method>
-    <property name="Active" type="b" access="read"/>
+    <property name="Running" type="b" access="read"/>
     <property name="NextChange" type="x" access="read"/>
     <property name="NextIsStart" type="b" access="read"/>
     <property name="NextIsSolar" type="b" access="read"/>
     <property name="LegacyInstalled" type="b" access="read"/>
+    <property name="Modes" type="a(sbxbb)" access="read"/>
   </interface>
 </node>
 "#;
@@ -56,20 +63,22 @@ pub struct Daemon {
     settings: gio::Settings,
     color: Option<gio::Settings>,
     host: Host,
-    config: RefCell<Config>,
+    config: RefCell<AppConfig>,
+    mode_settings: RefCell<HashMap<String, gio::Settings>>,
     state: RefCell<State>,
     state_path: PathBuf,
     blocked: Cell<bool>,
     screen: RefCell<Option<Rc<Screen>>>,
     timer: RefCell<Option<WallClockTimer>>,
-    next: RefCell<Option<Event<Local>>>,
-    /// Last "is night" reading per trigger key, to detect edges.
-    trigger_state: RefCell<HashMap<HostKey, Option<bool>>>,
+    /// Each mode's next end if it runs, otherwise its next start, and whether
+    /// it is the sun's.
+    next: RefCell<HashMap<String, (Event<Local>, bool)>>,
+    /// Last "is night" reading per mode and trigger key, to detect edges.
+    trigger_state: RefCell<HashMap<(String, HostKey), Option<bool>>>,
     /// A Night Light change waiting for the screen to turn on.
     pending_night_light: RefCell<Option<Deferred>>,
     reload_queued: Cell<bool>,
     caps: RefCell<Rc<Cell<Capabilities>>>,
-    solar: Cell<bool>,
     clock: Option<gio::Settings>,
     midnight: RefCell<Option<WallClockTimer>>,
     portal_status: RefCell<String>,
@@ -96,15 +105,29 @@ impl Daemon {
             .and_then(|s| s.lookup(COLOR_SCHEMA, true))
             .map(|_| gio::Settings::new(COLOR_SCHEMA));
         let state_path = State::default_path();
+        let mut state = State::load(&state_path);
+        let blocked = legacy::installed();
+        if blocked {
+            tracing::info!("old NightManager package found; staying idle until it is removed");
+            if !state.legacy_imported {
+                import_legacy_config(&settings);
+                state.legacy_imported = true;
+                if let Err(err) = state.save(&state_path) {
+                    tracing::warn!(%err, "saving state failed");
+                }
+            }
+        }
+        crate::config::migrate(&settings);
         let daemon = Rc::new(Daemon {
             conn: conn.clone(),
-            config: RefCell::new(Config::load(&settings)),
+            config: RefCell::new(AppConfig::load(&settings)),
+            mode_settings: RefCell::default(),
             settings,
             color,
             host: Host::new(),
-            state: RefCell::new(State::load(&state_path)),
+            state: RefCell::new(state),
             state_path,
-            blocked: Cell::new(false),
+            blocked: Cell::new(blocked),
             screen: RefCell::default(),
             timer: RefCell::default(),
             next: RefCell::default(),
@@ -112,29 +135,20 @@ impl Daemon {
             pending_night_light: RefCell::default(),
             reload_queued: Cell::new(false),
             caps: RefCell::default(),
-            solar: Cell::new(false),
             clock: status::clock_settings(),
             midnight: RefCell::default(),
             portal_status: RefCell::default(),
         });
+        daemon.watch_mode_settings();
 
         let weak = Rc::downgrade(&daemon);
         *daemon.caps.borrow_mut() = crate::capabilities::watch(conn, move || {
             if let Some(d) = weak.upgrade() {
-                if !d.blocked.get() && d.state.borrow().active {
-                    d.reconcile_night();
+                if !d.state.borrow().running.is_empty() {
+                    d.apply();
                 }
             }
         });
-
-        if legacy::installed() {
-            tracing::info!("old NightManager package found; staying idle until it is removed");
-            daemon.blocked.set(true);
-            if !daemon.state.borrow().legacy_imported {
-                daemon.import_legacy_config();
-                *daemon.config.borrow_mut() = Config::load(&daemon.settings);
-            }
-        }
 
         let weak = Rc::downgrade(&daemon);
         *daemon.screen.borrow_mut() = Some(Screen::new(conn, move |off| {
@@ -183,7 +197,7 @@ impl Daemon {
         if let Some(color) = &daemon.color {
             let weak = Rc::downgrade(&daemon);
             color.connect_changed(None, move |_, key| {
-                if key.starts_with("night-light-schedule") {
+                if key.starts_with("night-light-schedule") || key == "night-light-last-coordinates" {
                     if let Some(d) = weak.upgrade() {
                         d.reschedule();
                     }
@@ -204,10 +218,30 @@ impl Daemon {
                 Some(NightLightChange::Restore(saved)) => daemon.restore(HostKey::NightLight, saved),
                 None => {}
             }
-            daemon.catch_up(Local::now());
+            if daemon.catch_up(Local::now()) {
+                daemon.apply();
+            }
         }
         daemon.reschedule();
         Ok(daemon)
+    }
+
+    fn watch_mode_settings(self: &Rc<Self>) {
+        let ids: Vec<String> = self.config.borrow().modes.iter().map(|c| c.id.clone()).collect();
+        let mut map = self.mode_settings.borrow_mut();
+        map.retain(|id, _| ids.contains(id));
+        for id in ids {
+            map.entry(id).or_insert_with_key(|id| {
+                let settings = mode_settings(id);
+                let weak = Rc::downgrade(self);
+                settings.connect_changed(None, move |_, _| {
+                    if let Some(d) = weak.upgrade() {
+                        d.queue_reload();
+                    }
+                });
+                settings
+            });
+        }
     }
 
     /// Also emits `DaytimeChanged`, since the saved day values live in the state.
@@ -227,37 +261,51 @@ impl Daemon {
         self.caps.borrow().get()
     }
 
-    fn weekly(&self) -> Weekly {
-        let config = self.config.borrow();
-        self.solar.set(false);
-        match config.schedule_source {
-            ScheduleSource::Custom => Weekly {
-                evening: config.evening,
-                morning: config.morning,
-            },
-            ScheduleSource::NightLight => self.night_light_schedule(),
-        }
+    /// A mode's start and end times, and whether each is the sun's.
+    fn plan(&self, config: &Config) -> (Weekly, [bool; 2]) {
+        let (evening, start_solar) =
+            self.edge(config.start_source, config.start_offset, true, config.evening);
+        let (morning, end_solar) =
+            self.edge(config.end_source, config.end_offset, false, config.morning);
+        (Weekly { evening, morning }, [start_solar, end_solar])
     }
 
-    /// Night Light's own schedule: sunset to sunrise when automatic, otherwise its
-    /// from/to times.
-    fn night_light_schedule(&self) -> Weekly {
-        let Some(color) = &self.color else {
-            return Weekly::default();
+    fn edge(
+        &self,
+        source: EdgeSource,
+        offset: i32,
+        start: bool,
+        custom: [Option<NaiveTime>; 7],
+    ) -> ([Option<NaiveTime>; 7], bool) {
+        let shifted = |hours: f64| hours_to_time(hours + f64::from(offset) / 60.0);
+        let sun = || {
+            let hours = self.gsd_color_hours(if start { "Sunset" } else { "Sunrise" });
+            hours.map(|h| ([shifted(h); 7], offset == 0))
         };
-        if color.boolean("night-light-schedule-automatic") {
-            if let (Some(sunset), Some(sunrise)) =
-                (self.gsd_color_hours("Sunset"), self.gsd_color_hours("Sunrise"))
-            {
-                self.solar.set(true);
-                return Weekly::daily(hours_to_time(sunset), hours_to_time(sunrise));
+        match source {
+            EdgeSource::Time => (custom, false),
+            EdgeSource::Sun => {
+                let Some(at) = crate::sun::coordinates(&self.settings) else {
+                    tracing::debug!("location unknown, no sunrise or sunset");
+                    return ([None; 7], false);
+                };
+                let hours = crate::sun::week(Local::now().date_naive(), at, start, offset);
+                (hours.map(|h| h.and_then(hours_to_time)), offset == 0)
             }
-            tracing::debug!("sunrise/sunset unavailable, using Night Light's manual times");
+            EdgeSource::NightLight => {
+                let Some(color) = &self.color else {
+                    return ([None; 7], false);
+                };
+                if color.boolean("night-light-schedule-automatic") {
+                    if let Some(times) = sun() {
+                        return times;
+                    }
+                    tracing::debug!("sunrise/sunset unavailable, using Night Light's manual times");
+                }
+                let key = if start { "night-light-schedule-from" } else { "night-light-schedule-to" };
+                ([shifted(color.double(key)); 7], false)
+            }
         }
-        Weekly::daily(
-            hours_to_time(color.double("night-light-schedule-from")),
-            hours_to_time(color.double("night-light-schedule-to")),
-        )
     }
 
     fn gsd_color_hours(&self, property: &str) -> Option<f64> {
@@ -279,96 +327,202 @@ impl Daemon {
         (0.0..24.0).contains(&hours).then_some(hours)
     }
 
-    /// Acts on the latest boundary at or before `now` unless it was already handled,
-    /// which also covers boundaries missed while the daemon wasn't running.
-    fn catch_up(self: &Rc<Self>, now: DateTime<Local>) {
-        let Some(last) = self.weekly().last_at_or_before(&now) else {
-            return;
-        };
-        let ts = last.at.timestamp();
-        if self.state.borrow().last_boundary.is_some_and(|b| ts <= b) {
-            return;
+    /// Acts on each mode's latest boundary at or before `now` unless it was
+    /// already handled, which also covers boundaries missed while the daemon wasn't
+    /// running. Returns whether any mode started or ended; `apply` is the
+    /// caller's.
+    fn catch_up(&self, now: DateTime<Local>) -> bool {
+        let mut due = Vec::new();
+        {
+            let config = self.config.borrow();
+            let state = self.state.borrow();
+            for mode in &config.modes {
+                let Some(last) = self.plan(mode).0.last_at_or_before(&now) else {
+                    continue;
+                };
+                let ts = last.at.timestamp();
+                if state.last_boundary.get(&mode.id).is_some_and(|b| ts <= *b) {
+                    continue;
+                }
+                tracing::info!(name = mode.name, at = %last.at, kind = ?last.kind, "schedule boundary");
+                due.push((ts, last.kind == Boundary::Start, mode.id.clone()));
+            }
         }
-        self.state.borrow_mut().last_boundary = Some(ts);
+        if due.is_empty() {
+            return false;
+        }
+        // Ends sort before starts at the same moment.
+        due.sort();
+        {
+            let mut state = self.state.borrow_mut();
+            for (ts, start, id) in due {
+                state.last_boundary.insert(id.clone(), ts);
+                state.running.retain(|a| *a != id);
+                if start {
+                    state.running.push(id);
+                }
+            }
+        }
         self.save_state();
-        tracing::info!(at = %last.at, kind = ?last.kind, "schedule boundary");
-        match last.kind {
-            Boundary::Start => self.start_night(),
-            Boundary::End => self.end_night(),
-        }
+        true
     }
 
     fn on_timer(self: &Rc<Self>) {
-        if !self.blocked.get() {
-            self.catch_up(Local::now());
+        if !self.blocked.get() && self.catch_up(Local::now()) {
+            self.apply();
         }
         self.reschedule();
     }
 
     fn reschedule(self: &Rc<Self>) {
-        let next = if self.blocked.get() {
-            None
-        } else {
-            self.weekly().next_after(&Local::now())
-        };
+        let now = Local::now();
+        let mut next = HashMap::new();
+        if !self.blocked.get() {
+            let state = self.state.borrow();
+            for mode in &self.config.borrow().modes {
+                let (weekly, solar) = self.plan(mode);
+                let running = state.running.contains(&mode.id);
+                let kind = if running { Boundary::End } else { Boundary::Start };
+                if let Some(e) = weekly.next_of(kind, &now) {
+                    next.insert(mode.id.clone(), (e, solar[usize::from(running)]));
+                }
+            }
+        }
+        let first = next.values().map(|(e, _)| e.at).min();
         if let Some(timer) = self.timer.borrow().as_ref() {
-            let result = match &next {
-                Some(e) => timer.arm(e.at),
+            let result = match first {
+                Some(at) => timer.arm(at),
                 None => timer.disarm(),
             };
             if let Err(err) = result {
                 tracing::error!(%err, "arming the schedule timer failed");
             }
         }
-        let wake = next.as_ref().map(|e| e.at.timestamp());
+        let wake = first.map(|at| at.timestamp());
         glib::spawn_future_local(async move {
             match wake {
                 Some(t) => crate::waked::update(t).await,
                 None => crate::waked::remove().await,
             }
         });
-        if let Some(e) = &next {
-            tracing::info!(at = %e.at, kind = ?e.kind, "next boundary");
+        if let Some(at) = first {
+            tracing::info!(%at, "next boundary");
         }
         *self.next.borrow_mut() = next;
         self.emit_properties();
     }
 
-    /// The configured night values, without features this device lacks.
-    fn night_values(&self) -> Vec<(HostKey, glib::Variant)> {
-        let caps = self.caps();
-        self.config
-            .borrow()
-            .night_values()
-            .into_iter()
-            .filter(|(key, _)| caps.allows(*key))
-            .collect()
+    /// The value each held key should have: the most recently started mode
+    /// that changes a key wins.
+    fn desired(&self) -> BTreeMap<HostKey, glib::Variant> {
+        let config = self.config.borrow();
+        let mut out = BTreeMap::new();
+        for id in &self.state.borrow().running {
+            if let Some(mode) = config.mode(id) {
+                out.extend(mode.night_values());
+            }
+        }
+        out
     }
 
-    pub fn start_night(self: &Rc<Self>) {
-        if self.blocked.get() || self.state.borrow().active {
+    /// Brings the host in line with the running modes: keys newly held get
+    /// their day value saved, keys no longer held get it back, and held keys that
+    /// differ from the winning value are set. A key whose service went away stays
+    /// saved, so its value still comes back when it is released.
+    fn apply(self: &Rc<Self>) {
+        if self.blocked.get() {
             return;
         }
-        let night = self.night_values();
+        let desired = self.desired();
+        let caps = self.caps();
+        let (released, writes) = {
+            let mut state = self.state.borrow_mut();
+            let gone: Vec<HostKey> =
+                state.day.keys().filter(|k| !desired.contains_key(k)).copied().collect();
+            let released: Vec<(HostKey, Option<String>)> = gone
+                .into_iter()
+                .filter_map(|k| state.day.remove(&k).map(|v| (k, v)))
+                .collect();
+            for key in desired.keys() {
+                if caps.allows(*key) && !state.day.contains_key(key) {
+                    if let Some(saved) = self.host.saved_value(*key) {
+                        state.day.insert(*key, saved);
+                    }
+                }
+            }
+            let night_light_due = state.night_light_due.is_some();
+            let writes: Vec<(HostKey, glib::Variant)> = desired
+                .into_iter()
+                .filter(|(k, _)| caps.allows(*k) && state.day.contains_key(k))
+                .filter(|(k, v)| {
+                    self.host.value(*k).as_ref() != Some(v)
+                        || (*k == HostKey::NightLight && night_light_due)
+                })
+                .collect();
+            (released, writes)
+        };
+        self.save_state();
+        for (key, saved) in released {
+            self.restore(key, saved);
+        }
+        for (key, value) in writes {
+            self.write(key, value);
+        }
+        self.reschedule();
+    }
+
+    fn mode_name(&self, id: &str) -> String {
+        self.config.borrow().mode(id).map(|c| c.name.clone()).unwrap_or_default()
+    }
+
+    pub fn start_mode(self: &Rc<Self>, id: &str) {
+        if self.blocked.get()
+            || self.state.borrow().running.iter().any(|a| a == id)
+            || self.config.borrow().mode(id).is_none()
+        {
+            return;
+        }
+        tracing::info!(name = self.mode_name(id), "mode on");
+        self.state.borrow_mut().running.push(id.to_string());
+        self.apply();
+    }
+
+    pub fn end_mode(self: &Rc<Self>, id: &str) {
+        if self.blocked.get() || !self.state.borrow().running.iter().any(|a| a == id) {
+            return;
+        }
+        tracing::info!(name = self.mode_name(id), "mode off");
+        self.state.borrow_mut().running.retain(|a| a != id);
+        self.apply();
+    }
+
+    pub fn start_all(self: &Rc<Self>) {
+        if self.blocked.get() {
+            return;
+        }
+        let ids: Vec<String> = self.config.borrow().modes.iter().map(|c| c.id.clone()).collect();
         {
             let mut state = self.state.borrow_mut();
-            state.active = true;
-            state.day.clear();
-            for (key, _) in &night {
-                if let Some(saved) = self.host.saved_value(*key) {
-                    state.day.insert(*key, saved);
+            for id in ids {
+                if !state.running.contains(&id) {
+                    state.running.push(id);
                 }
             }
         }
-        self.save_state();
-        tracing::info!("night mode on");
-        for (key, value) in night {
-            self.write(key, value);
-        }
-        self.emit_properties();
+        tracing::info!("all modes on");
+        self.apply();
     }
 
-    /// The flag marks saved values that apply when night ends.
+    pub fn end_all(self: &Rc<Self>) {
+        if self.blocked.get() || self.state.borrow().running.is_empty() {
+            return;
+        }
+        tracing::info!("all modes off");
+        self.state.borrow_mut().running.clear();
+        self.apply();
+    }
+
+    /// The flag marks saved values that apply when their keys are released.
     fn daytime_values(&self) -> Vec<(String, glib::Variant, bool)> {
         let caps = self.caps();
         let state = self.state.borrow();
@@ -376,7 +530,7 @@ impl Daemon {
             .into_iter()
             .filter(|key| caps.allows(*key))
             .filter_map(|key| {
-                let saved = state.day.get(&key).filter(|_| state.active);
+                let saved = state.day.get(&key);
                 let value = match saved {
                     Some(text) => text
                         .as_deref()
@@ -389,7 +543,7 @@ impl Daemon {
             .collect()
     }
 
-    /// Returns whether the value waits for the morning, or `None` for an
+    /// Returns whether the value waits for the key's release, or `None` for an
     /// unsupported key or a wrong value type.
     fn set_daytime(self: &Rc<Self>, key: HostKey, value: glib::Variant) -> Option<bool> {
         if value.type_() != key.variant_type() || !self.host.supports(key) {
@@ -397,36 +551,17 @@ impl Daemon {
         }
         {
             let mut state = self.state.borrow_mut();
-            if state.active {
-                if let Some(saved) = state.day.get_mut(&key) {
-                    *saved = Some(print_value(&value));
-                    drop(state);
-                    self.save_state();
-                    tracing::info!(?key, "day value saved for the morning");
-                    return Some(true);
-                }
+            if let Some(saved) = state.day.get_mut(&key) {
+                *saved = Some(print_value(&value));
+                drop(state);
+                self.save_state();
+                tracing::info!(?key, "day value saved for later");
+                return Some(true);
             }
         }
         tracing::info!(?key, "day value applied");
         self.write(key, value);
         Some(false)
-    }
-
-    pub fn end_night(self: &Rc<Self>) {
-        if self.blocked.get() || !self.state.borrow().active {
-            return;
-        }
-        let day = {
-            let mut state = self.state.borrow_mut();
-            state.active = false;
-            std::mem::take(&mut state.day)
-        };
-        self.save_state();
-        tracing::info!("night mode off");
-        for (key, saved) in day {
-            self.restore(key, saved);
-        }
-        self.emit_properties();
     }
 
     fn write(self: &Rc<Self>, key: HostKey, value: glib::Variant) {
@@ -484,15 +619,17 @@ impl Daemon {
     }
 
     fn refresh_trigger(&self, key: HostKey) {
+        let value = self.host.value(key);
         let config = self.config.borrow();
-        let night = self
-            .host
-            .value(key)
-            .and_then(|v| triggers::is_night(&config, key, &v));
-        self.trigger_state.borrow_mut().insert(key, night);
+        let mut states = self.trigger_state.borrow_mut();
+        for mode in &config.modes {
+            let night = value.as_ref().and_then(|v| triggers::is_night(mode, key, v));
+            states.insert((mode.id.clone(), key), night);
+        }
     }
 
     fn refresh_triggers(&self) {
+        self.trigger_state.borrow_mut().clear();
         for key in HostKey::ALL {
             self.refresh_trigger(key);
         }
@@ -502,43 +639,24 @@ impl Daemon {
         if self.blocked.get() {
             return;
         }
-        if key.is_theme() && self.state.borrow().active {
-            self.learn_theme_change(key, &value);
-        }
-        let (before, after) = {
+        let edges: Vec<(String, Boundary)> = {
             let config = self.config.borrow();
-            let after = triggers::is_night(&config, key, &value);
-            (self.trigger_state.borrow_mut().insert(key, after).flatten(), after)
+            let mut states = self.trigger_state.borrow_mut();
+            config
+                .modes
+                .iter()
+                .filter_map(|mode| {
+                    let after = triggers::is_night(mode, key, &value);
+                    let before = states.insert((mode.id.clone(), key), after).flatten();
+                    triggers::edge(before, after).map(|e| (mode.id.clone(), e))
+                })
+                .collect()
         };
-        match triggers::edge(before, after) {
-            Some(Boundary::Start) => {
-                tracing::info!(?key, "manual trigger: start");
-                self.start_night();
-            }
-            Some(Boundary::End) => {
-                tracing::info!(?key, "manual trigger: end");
-                self.end_night();
-            }
-            None => {}
-        }
-    }
-
-    /// A theme the user picks at night becomes the night value, when enabled.
-    fn learn_theme_change(&self, key: HostKey, value: &glib::Variant) {
-        let config = self.config.borrow();
-        let configured = match key {
-            HostKey::GtkTheme => config.gtk_theme.is_some(),
-            HostKey::AccentColor => config.accent_color.is_some(),
-            HostKey::IconTheme => config.icon_theme.is_some(),
-            _ => false,
-        };
-        if !config.save_theme_changes || !configured {
-            return;
-        }
-        if let (Some(setting), Some(new)) = (theme_setting_key(key), value.str()) {
-            tracing::info!(?key, new, "night theme follows user change");
-            if let Err(err) = self.settings.set_string(setting, new) {
-                tracing::warn!(%err, "saving theme change failed");
+        for (id, edge) in edges {
+            tracing::info!(?key, ?edge, "manual trigger");
+            match edge {
+                Boundary::Start => self.start_mode(&id),
+                Boundary::End => self.end_mode(&id),
             }
         }
     }
@@ -557,93 +675,27 @@ impl Daemon {
     }
 
     pub fn reload(self: &Rc<Self>) {
-        let config = Config::load(&self.settings);
+        let config = AppConfig::load(&self.settings);
         if *self.config.borrow() == config {
             return;
         }
         tracing::info!("configuration changed");
         *self.config.borrow_mut() = config;
+        self.watch_mode_settings();
+        self.forget_removed_modes();
         self.refresh_triggers();
-        if !self.blocked.get() && self.state.borrow().active {
-            self.reconcile_night();
-        }
         if !self.blocked.get() {
             self.catch_up(Local::now());
+            self.apply();
         }
         self.reschedule();
     }
 
-    /// Brings an active night in line with a changed configuration: keys no longer
-    /// managed get their day value back, and new or changed ones are applied.
-    /// A key whose service went away stays saved, so the morning still restores it.
-    fn reconcile_night(self: &Rc<Self>) {
-        let configured: Vec<HostKey> =
-            self.config.borrow().night_values().into_iter().map(|(k, _)| k).collect();
-        let night: HashMap<HostKey, glib::Variant> = self.night_values().into_iter().collect();
-        let dropped: Vec<(HostKey, Option<String>)> = {
-            let mut state = self.state.borrow_mut();
-            let keys: Vec<HostKey> = state
-                .day
-                .keys()
-                .filter(|k| !configured.contains(k))
-                .copied()
-                .collect();
-            keys.into_iter()
-                .filter_map(|k| state.day.remove(&k).map(|v| (k, v)))
-                .collect()
-        };
-        {
-            let mut state = self.state.borrow_mut();
-            for key in night.keys() {
-                if !state.day.contains_key(key) {
-                    if let Some(saved) = self.host.saved_value(*key) {
-                        state.day.insert(*key, saved);
-                    }
-                }
-            }
-        }
-        self.save_state();
-        for (key, saved) in dropped {
-            self.restore(key, saved);
-        }
-        for (key, value) in night {
-            self.write(key, value);
-        }
-    }
-
-    fn import_legacy_config(&self) {
-        let imported = legacy::import();
-        tracing::info!("importing the old NightManager configuration");
-        let s = &self.settings;
-        let results = [
-            s.set_boolean("night-light", imported.night_light),
-            s.set_boolean("ambient-light", imported.ambient_light),
-            s.set_boolean("dark-style", imported.dark_style),
-            s.set_string("gtk-theme", imported.gtk_theme.as_deref().unwrap_or("")),
-            s.set_string("accent-color", imported.accent_color.as_deref().unwrap_or("")),
-            s.set_string("icon-theme", imported.icon_theme.as_deref().unwrap_or("")),
-            s.set_string(
-                "feedback-level",
-                imported.feedback_level.map(|f| f.as_str()).unwrap_or(""),
-            ),
-            s.set_string("schedule-source", "custom"),
-            s.set_strv("evening-times", times_to_strv(&imported.evening)),
-            s.set_strv("morning-times", times_to_strv(&imported.morning)),
-            s.set_boolean(
-                "evening-same",
-                imported.evening.iter().all(|t| *t == imported.evening[0]),
-            ),
-            s.set_boolean(
-                "morning-same",
-                imported.morning.iter().all(|t| *t == imported.morning[0]),
-            ),
-        ];
-        for err in results.into_iter().filter_map(Result::err) {
-            tracing::warn!(%err, "importing a setting failed");
-        }
-        gio::Settings::sync();
-        self.state.borrow_mut().legacy_imported = true;
-        self.save_state();
+    fn forget_removed_modes(&self) {
+        let ids: Vec<String> = self.config.borrow().modes.iter().map(|c| c.id.clone()).collect();
+        let mut state = self.state.borrow_mut();
+        state.running.retain(|id| ids.contains(id));
+        state.last_boundary.retain(|id, _| ids.contains(id));
     }
 
     /// Adopts the old version's saved day values if it was in night mode when it
@@ -652,12 +704,19 @@ impl Daemon {
         let Some(restore) = legacy::import().restore else {
             return;
         };
+        let target = {
+            let config = self.config.borrow();
+            config
+                .mode(MIGRATED_ID)
+                .or(config.modes.first())
+                .map(|c| c.id.clone())
+        };
         let mut state = self.state.borrow_mut();
-        if state.active {
+        let Some(target) = target.filter(|_| state.running.is_empty()) else {
             return;
-        }
+        };
         tracing::info!("old version was in night mode; adopting its saved day values");
-        state.active = true;
+        state.running = vec![target];
         state.day = restore
             .into_iter()
             .filter(|(k, v)| parse_value(*k, v).is_some())
@@ -670,33 +729,81 @@ impl Daemon {
         if self.blocked.get() && !installed {
             tracing::info!("old NightManager package removed; starting");
             self.blocked.set(false);
-            *self.config.borrow_mut() = Config::load(&self.settings);
+            *self.config.borrow_mut() = AppConfig::load(&self.settings);
+            self.watch_mode_settings();
             if self.state.borrow().legacy_imported {
                 self.adopt_legacy_restore();
                 self.save_state();
             }
             self.refresh_triggers();
             self.catch_up(Local::now());
+            self.apply();
             self.reschedule();
         }
         installed
     }
 
+    fn mode_status(&self, id: &str) -> Status {
+        let next = self.next.borrow();
+        let next = next.get(id);
+        Status {
+            running: self.state.borrow().running.iter().any(|a| a == id),
+            next_change: next.map(|(e, _)| e.at.timestamp()).unwrap_or(0),
+            next_is_start: next.is_some_and(|(e, _)| e.kind == Boundary::Start),
+            next_is_solar: next.is_some_and(|(_, sun)| *sun),
+        }
+    }
+
+    /// The overall status: whether anything runs, and the next boundary of any
+    /// mode.
+    fn status(&self) -> Status {
+        let next = self.next.borrow();
+        let first = next.values().min_by_key(|(e, _)| e.at);
+        Status {
+            running: !self.state.borrow().running.is_empty(),
+            next_change: first.map(|(e, _)| e.at.timestamp()).unwrap_or(0),
+            next_is_start: first.is_some_and(|(e, _)| e.kind == Boundary::Start),
+            next_is_solar: first.is_some_and(|(_, sun)| *sun),
+        }
+    }
+
+    fn modes_variant(&self) -> glib::Variant {
+        let items: Vec<(String, bool, i64, bool, bool)> = self
+            .config
+            .borrow()
+            .modes
+            .iter()
+            .map(|c| {
+                let s = self.mode_status(&c.id);
+                (c.id.clone(), s.running, s.next_change, s.next_is_start, s.next_is_solar)
+            })
+            .collect();
+        items.to_variant()
+    }
+
     fn property(&self, name: &str) -> Option<glib::Variant> {
         let status = self.status();
         Some(match name {
-            "Active" => status.active.to_variant(),
+            "Running" => status.running.to_variant(),
             "NextChange" => status.next_change.to_variant(),
             "NextIsStart" => status.next_is_start.to_variant(),
             "NextIsSolar" => status.next_is_solar.to_variant(),
             "LegacyInstalled" => self.blocked.get().to_variant(),
+            "Modes" => self.modes_variant(),
             _ => return None,
         })
     }
 
     fn emit_properties(&self) {
         let changed = glib::VariantDict::new(None);
-        for name in ["Active", "NextChange", "NextIsStart", "NextIsSolar", "LegacyInstalled"] {
+        for name in [
+            "Running",
+            "NextChange",
+            "NextIsStart",
+            "NextIsSolar",
+            "LegacyInstalled",
+            "Modes",
+        ] {
             if let Some(v) = self.property(name) {
                 changed.insert_value(name, &v);
             }
@@ -719,26 +826,25 @@ impl Daemon {
         self.update_status();
     }
 
-    fn status(&self) -> Status {
-        let next = self.next.borrow();
-        Status {
-            active: self.state.borrow().active,
-            next_change: next.as_ref().map(|e| e.at.timestamp()).unwrap_or(0),
-            next_is_start: next.as_ref().is_some_and(|e| e.kind == Boundary::Start),
-            next_is_solar: next.is_some() && self.solar.get(),
-        }
-    }
-
     fn update_status(&self) {
         let today = Local::now().date_naive();
-        let status = self.status();
+        let items: Vec<(String, Status)> = self
+            .config
+            .borrow()
+            .modes
+            .iter()
+            .map(|c| {
+                let name = if c.name.is_empty() { "Unnamed".to_string() } else { c.name.clone() };
+                (name, self.mode_status(&c.id))
+            })
+            .collect();
         if let Some(timer) = self.midnight.borrow().as_ref() {
             let midnight = today
                 .succ_opt()
                 .and_then(|d| d.and_hms_opt(0, 0, 0))
                 .and_then(|t| t.and_local_timezone(Local).earliest());
             let result = match midnight {
-                Some(at) if status.names_day(today) => timer.arm(at),
+                Some(at) if items.iter().any(|(_, s)| s.names_day(today)) => timer.arm(at),
                 _ => timer.disarm(),
             };
             if let Err(err) = result {
@@ -746,9 +852,10 @@ impl Daemon {
             }
         }
         let message = if self.blocked.get() {
-            "Night Mode paused · old package installed".to_string()
+            "Paused · old package installed".to_string()
         } else {
-            status.message(today, status::clock_24h(self.clock.as_ref()))
+            let items: Vec<(&str, Status)> = items.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+            status::summary(&items, today, status::clock_24h(self.clock.as_ref()))
         };
         if *self.portal_status.borrow() == message || !crate::sandbox::is_flatpak() {
             return;
@@ -776,12 +883,22 @@ impl Daemon {
                         d.reload();
                         invocation.return_value(None);
                     }
-                    "StartNight" => {
-                        d.start_night();
+                    "StartAll" => {
+                        d.start_all();
                         invocation.return_value(None);
                     }
-                    "EndNight" => {
-                        d.end_night();
+                    "EndAll" => {
+                        d.end_all();
+                        invocation.return_value(None);
+                    }
+                    "StartMode" | "EndMode" => {
+                        if let Some((id,)) = params.get::<(String,)>() {
+                            if method == "StartMode" {
+                                d.start_mode(&id);
+                            } else {
+                                d.end_mode(&id);
+                            }
+                        }
                         invocation.return_value(None);
                     }
                     "Quit" => {
@@ -834,4 +951,37 @@ impl Daemon {
             .build()?;
         Ok(())
     }
+}
+
+fn import_legacy_config(settings: &gio::Settings) {
+    let imported = legacy::import();
+    tracing::info!("importing the old NightManager configuration");
+    let s = settings;
+    let results = [
+        s.set_boolean("night-light", imported.night_light),
+        s.set_boolean("ambient-light", imported.ambient_light),
+        s.set_boolean("dark-style", imported.dark_style),
+        s.set_string("gtk-theme", imported.gtk_theme.as_deref().unwrap_or("")),
+        s.set_string("accent-color", imported.accent_color.as_deref().unwrap_or("")),
+        s.set_string("icon-theme", imported.icon_theme.as_deref().unwrap_or("")),
+        s.set_string(
+            "feedback-level",
+            imported.feedback_level.map(|f| f.as_str()).unwrap_or(""),
+        ),
+        s.set_string("schedule-source", "custom"),
+        s.set_strv("evening-times", times_to_strv(&imported.evening)),
+        s.set_strv("morning-times", times_to_strv(&imported.morning)),
+        s.set_boolean(
+            "evening-same",
+            imported.evening.iter().all(|t| *t == imported.evening[0]),
+        ),
+        s.set_boolean(
+            "morning-same",
+            imported.morning.iter().all(|t| *t == imported.morning[0]),
+        ),
+    ];
+    for err in results.into_iter().filter_map(Result::err) {
+        tracing::warn!(%err, "importing a setting failed");
+    }
+    gio::Settings::sync();
 }

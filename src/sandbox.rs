@@ -50,7 +50,7 @@ pub async fn request_autostart(autostart: bool) -> anyhow::Result<bool> {
     options.insert("handle_token", token.as_str());
     options.insert(
         "reason",
-        "NightManager runs in the background to switch night mode on schedule.",
+        "NightManager runs in the background to switch modes on their schedules.",
     );
     options.insert("autostart", autostart);
     options.insert("commandline", vec!["nightmanager-daemon".to_string()]);
