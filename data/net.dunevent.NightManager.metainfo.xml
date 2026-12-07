@@ -37,6 +37,11 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.1" date="2026-12-06">
+      <description>
+        <p>The Daytime Settings window is taller.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-03">
       <description>
         <p>NightManager now runs several modes, each with its own settings, schedule, and triggers.</p>

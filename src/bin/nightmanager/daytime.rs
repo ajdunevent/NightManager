@@ -94,7 +94,10 @@ fn host_settings(key: HostKey) -> Option<gio::Settings> {
 }
 
 fn build(days: Vec<Day>, client: Option<Client>) -> adw::PreferencesDialog {
-    let dialog = adw::PreferencesDialog::builder().title("Daytime Settings").build();
+    let dialog = adw::PreferencesDialog::builder()
+        .title("Daytime Settings")
+        .content_height(640)
+        .build();
     let page = adw::PreferencesPage::new();
     let group = adw::PreferencesGroup::new();
     page.add(&group);

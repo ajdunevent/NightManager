@@ -1,8 +1,22 @@
+<p align="center">
+  <img src="data/icons/hicolor/scalable/apps/net.dunevent.NightManager.svg" alt="NightManager icon">
+</p>
+
 # NightManager
 
 NightManager keeps your phone from disturbing your sleep. It switches to the
 settings you choose on a schedule, and when it's done it puts your day settings
 back. Built for the FuriLabs FLX1s with Phosh, and usable on GNOME.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/main.png" height="600" alt="The list of modes">
+  <img src="docs/screenshots/mode.png" height="600" alt="A mode that starts 30 minutes before sunset and ends at set times each day">
+  <img src="docs/screenshots/mode-changes.png" height="600" alt="Everything a mode can change">
+  <img src="docs/screenshots/preferences.png" height="600" alt="Preferences">
+  <img src="docs/screenshots/find-place.png" height="600" alt="Finding a place for sunrise and sunset">
+</p>
 
 ## Modes
 
