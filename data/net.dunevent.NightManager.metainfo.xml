@@ -37,6 +37,11 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.2" date="2026-12-24">
+      <description>
+        <p>The About window no longer lists a code author.</p>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-06">
       <description>
         <p>The Daytime Settings window is taller.</p>

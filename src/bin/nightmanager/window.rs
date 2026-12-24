@@ -196,7 +196,6 @@ fn show_about(parent: &adw::ApplicationWindow) {
         .application_icon(APP_ID)
         .version(env!("CARGO_PKG_VERSION"))
         .developer_name("NightManager contributors")
-        .developers(["AJ Dunevent"])
         .copyright("\u{a9} 2026 NightManager contributors")
         .license_type(gtk::License::Gpl30)
         .comments("Switch to night mode on a schedule.")
