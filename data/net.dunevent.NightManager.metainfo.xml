@@ -26,6 +26,28 @@
       <li>Start or end a mode early from the quick settings</li>
     </ul>
   </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The list of modes</caption>
+      <image>https://dev.dunevent.net/aj/NightManager/raw/branch/main/docs/screenshots/main.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A mode that starts 30 minutes before sunset and ends at set times each day</caption>
+      <image>https://dev.dunevent.net/aj/NightManager/raw/branch/main/docs/screenshots/mode.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Everything a mode can change</caption>
+      <image>https://dev.dunevent.net/aj/NightManager/raw/branch/main/docs/screenshots/mode-changes.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Preferences</caption>
+      <image>https://dev.dunevent.net/aj/NightManager/raw/branch/main/docs/screenshots/preferences.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Finding a place for sunrise and sunset</caption>
+      <image>https://dev.dunevent.net/aj/NightManager/raw/branch/main/docs/screenshots/find-place.png</image>
+    </screenshot>
+  </screenshots>
   <launchable type="desktop-id">net.dunevent.NightManager.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <requires>
@@ -37,6 +59,11 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.3" date="2026-12-25">
+      <description>
+        <p>Screenshots for app stores.</p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-24">
       <description>
         <p>The About window no longer lists a code author.</p>

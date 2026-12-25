@@ -149,6 +149,10 @@ but reads see only the schema defaults. The daemon checks this at startup and
 won't run if a value it writes can't be read back. Trimmed copies of the gnome-settings-daemon and feedbackd schemas
 are bundled because the GNOME runtime doesn't include them.
 
+## Feedback and support
+
+Bugs and ideas are welcome in the [issue tracker](https://dev.dunevent.net/aj/NightManager/issues). If you would like to support the work, [donations](https://dunevent.net/donate) are appreciated.
+
 ## Shout out
 
 * [FuriLabs](https://furilabs.com) for making the FLX1s, the first mobile Linux
