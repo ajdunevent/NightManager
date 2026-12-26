@@ -158,9 +158,17 @@ Bugs and ideas are welcome in the [issue tracker](https://dev.dunevent.net/aj/Ni
 * [FuriLabs](https://furilabs.com) for making the FLX1s, the first mobile Linux
   phone many of us have been able to comfortably (enjoyably even!) daily drive.
 
+## AI Disclaimer
+
+This project has relied extensively on AI-assisted development, primarily Anthropic's Claude (various models), under human direction and manual testing.
+
 ## Credits
 
 Place names are from [GeoNames](https://www.geonames.org), licensed under the
 [Creative Commons Attribution 4.0 License](https://creativecommons.org/licenses/by/4.0/).
 `build-aux/update-places.py` rebuilds `data/places.tsv.xz` from their current
 data.
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
