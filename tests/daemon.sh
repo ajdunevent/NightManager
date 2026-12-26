@@ -178,6 +178,34 @@ call EndAll
 check "day values restored after restart" "'default'" "$(get org.gnome.desktop.interface color-scheme)"
 stop_daemon
 
+echo "-- version and handover to a newer service"
+new_env; start_daemon
+check "reports its version" "'$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)'" "$(prop Version)"
+call StartAll
+host org.gnome.desktop.interface color-scheme "'prefer-light'"; sleep 0.4
+OLD_PID=$DAEMON_PID
+RUST_LOG=debug "$DAEMON" --gapplication-replace >>"$WORK/daemon.log" 2>&1 &
+DAEMON_PID=$!; sleep 1.5
+check "the old service quits" "gone" "$(kill -0 "$OLD_PID" 2>/dev/null && echo running || echo gone)"
+check "the new one owns the name" "yes" "$(prop Version >/dev/null 2>&1 && kill -0 "$DAEMON_PID" 2>/dev/null && echo yes || echo no)"
+check "modes keep running" "true" "$(prop Running)"
+check "a setting changed by hand is kept" "'prefer-light'" "$(get org.gnome.desktop.interface color-scheme)"
+call EndAll
+check "day values restored by the new service" "'default'" "$(get org.gnome.desktop.interface color-scheme)"
+stop_daemon
+
+echo "-- quitting waits for a brief screen wake"
+new_env
+"$WORK/fake-screensaver" active & PIDS+=("$!"); sleep 0.5
+start_daemon
+gdbus call --session "${DEST[@]}" --method "$IFACE.StartAll" >/dev/null
+gdbus call --session "${DEST[@]}" --method "$IFACE.Quit" >/dev/null; sleep 0.5
+check "still running while the screen is awake" "running" "$(kill -0 "$DAEMON_PID" 2>/dev/null && echo running || echo gone)"
+sleep 3
+check "quits once the wake is done" "gone" "$(kill -0 "$DAEMON_PID" 2>/dev/null && echo running || echo gone)"
+check "Night Light was applied first" "true" "$(get org.gnome.settings-daemon.plugins.color night-light-enabled)"
+DAEMON_PID=""
+
 echo "-- Night Light waits for the screen"
 new_env
 "$WORK/fake-screensaver" active & PIDS+=("$!"); sleep 0.5

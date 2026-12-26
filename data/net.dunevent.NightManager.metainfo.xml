@@ -59,6 +59,14 @@
     <control>touch</control>
   </supports>
   <releases>
+    <release version="0.2.4" date="2026-12-25">
+      <description>
+        <ul>
+          <li>After an update, the background service restarts as the new version once it isn't busy</li>
+          <li>Quitting waits for a brief screen wake to finish, so the screen isn't left on</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.3" date="2026-12-25">
       <description>
         <p>Screenshots for app stores.</p>

@@ -106,6 +106,41 @@ pub fn set_background_status(conn: &gio::DBusConnection, message: &str) {
     );
 }
 
+/// Starts `argv` from the newest installed version of the app, through the
+/// Flatpak portal.
+pub async fn spawn_latest(conn: &gio::DBusConnection, argv: &[&str]) -> anyhow::Result<()> {
+    const SPAWN_LATEST_VERSION: u32 = 2;
+    let bytes = |s: &str| {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        v
+    };
+    let empty = |ty: &str| {
+        glib::Variant::parse(Some(glib::VariantTy::new(ty).expect("valid type string")), "{}")
+            .expect("empty dict")
+    };
+    let parameters = glib::Variant::tuple_from_iter([
+        bytes("/").to_variant(),
+        argv.iter().map(|a| bytes(a)).collect::<Vec<_>>().to_variant(),
+        empty("a{uh}"),
+        empty("a{ss}"),
+        SPAWN_LATEST_VERSION.to_variant(),
+        glib::VariantDict::new(None).end(),
+    ]);
+    conn.call_future(
+        Some("org.freedesktop.portal.Flatpak"),
+        "/org/freedesktop/portal/Flatpak",
+        "org.freedesktop.portal.Flatpak",
+        "Spawn",
+        Some(&parameters),
+        Some(glib::VariantTy::new("(u)").expect("valid type string")),
+        gio::DBusCallFlags::NONE,
+        10_000,
+    )
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

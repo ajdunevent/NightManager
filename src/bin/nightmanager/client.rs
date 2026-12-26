@@ -23,6 +23,9 @@ impl Status {
 
 impl Client {
     pub async fn connect() -> anyhow::Result<Client> {
+        if let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await {
+            replace_outdated(&bus).await;
+        }
         let proxy = gio::DBusProxy::for_bus_future(
             gio::BusType::Session,
             gio::DBusProxyFlags::NONE,
@@ -111,5 +114,95 @@ impl Client {
                 None
             }
         }
+    }
+}
+
+/// A service left running from an older version is told to quit, so the one
+/// installed now starts. Services from before 0.2.4 have no `Version`.
+async fn replace_outdated(bus: &gio::DBusConnection) {
+    let reply = bus
+        .call_future(
+            Some(DAEMON_BUS_NAME),
+            DAEMON_OBJECT_PATH,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&(DAEMON_INTERFACE, "Version").to_variant()),
+            Some(glib::VariantTy::new("(v)").expect("valid type string")),
+            gio::DBusCallFlags::NO_AUTO_START,
+            5_000,
+        )
+        .await;
+    let running = match reply {
+        Ok(reply) => reply.child_value(0).as_variant().and_then(|v| v.get::<String>()),
+        Err(err) => {
+            let remote = gio::DBusError::remote_error(&err);
+            if matches!(
+                remote.as_deref(),
+                Some("org.freedesktop.DBus.Error.ServiceUnknown")
+                    | Some("org.freedesktop.DBus.Error.NameHasNoOwner")
+            ) {
+                return;
+            }
+            None
+        }
+    };
+    if running.as_deref().is_some_and(|v| !is_older(v, env!("CARGO_PKG_VERSION"))) {
+        return;
+    }
+    tracing::info!(running = running.as_deref().unwrap_or("0.2.3 or older"), "replacing an older background service");
+    let quit = bus
+        .call_future(
+            Some(DAEMON_BUS_NAME),
+            DAEMON_OBJECT_PATH,
+            DAEMON_INTERFACE,
+            "Quit",
+            None,
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            5_000,
+        )
+        .await;
+    if quit.is_err() {
+        return;
+    }
+    for _ in 0..100 {
+        let owned = bus
+            .call_future(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameHasOwner",
+                Some(&(DAEMON_BUS_NAME,).to_variant()),
+                Some(glib::VariantTy::new("(b)").expect("valid type string")),
+                gio::DBusCallFlags::NONE,
+                1_000,
+            )
+            .await
+            .ok()
+            .and_then(|reply| reply.child_value(0).get::<bool>());
+        if owned != Some(true) {
+            return;
+        }
+        glib::timeout_future(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Compares dotted version numbers part by part, so 0.1.10 is newer than 0.1.9.
+fn is_older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    parts(a) < parts(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_older;
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert!(is_older("0.1.9", "0.1.10"));
+        assert!(is_older("0.2.3", "0.2.4"));
+        assert!(!is_older("0.2.4", "0.2.4"));
+        assert!(!is_older("0.2.5", "0.2.4"));
+        assert!(!is_older("1.0", "0.9.9"));
     }
 }

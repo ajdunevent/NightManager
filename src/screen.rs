@@ -108,6 +108,10 @@ impl Screen {
         screen
     }
 
+    pub fn is_waking(&self) -> bool {
+        self.waking.get()
+    }
+
     pub fn is_off(&self) -> bool {
         self.off.get()
     }

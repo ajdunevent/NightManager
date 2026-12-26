@@ -52,6 +52,7 @@ const INTROSPECTION: &str = r#"
     <property name="NextIsSolar" type="b" access="read"/>
     <property name="LegacyInstalled" type="b" access="read"/>
     <property name="Modes" type="a(sbxbb)" access="read"/>
+    <property name="Version" type="s" access="read"/>
   </interface>
 </node>
 "#;
@@ -78,6 +79,8 @@ pub struct Daemon {
     /// A Night Light change waiting for the screen to turn on.
     pending_night_light: RefCell<Option<Deferred>>,
     reload_queued: Cell<bool>,
+    replacing: Cell<bool>,
+    update_watch: RefCell<Option<gio::FileMonitor>>,
     caps: RefCell<Rc<Cell<Capabilities>>>,
     clock: Option<gio::Settings>,
     midnight: RefCell<Option<WallClockTimer>>,
@@ -138,8 +141,11 @@ impl Daemon {
             clock: status::clock_settings(),
             midnight: RefCell::default(),
             portal_status: RefCell::default(),
+            replacing: Cell::new(false),
+            update_watch: RefCell::default(),
         });
         daemon.watch_mode_settings();
+        daemon.watch_updates();
 
         let weak = Rc::downgrade(&daemon);
         *daemon.caps.borrow_mut() = crate::capabilities::watch(conn, move || {
@@ -618,6 +624,74 @@ impl Daemon {
         }
     }
 
+    /// A brief screen wake left halfway would leave the screen on.
+    fn busy(&self) -> bool {
+        self.reload_queued.get() || self.screen.borrow().as_ref().is_some_and(|s| s.is_waking())
+    }
+
+    pub fn when_idle(self: &Rc<Self>, f: impl FnOnce(&Rc<Daemon>) + 'static) {
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            while this.busy() {
+                glib::timeout_future(std::time::Duration::from_millis(500)).await;
+            }
+            f(&this);
+        });
+    }
+
+    /// Flatpak writes `.updated` into the running deployment when a newer one is
+    /// installed, and is still finishing the update for a few seconds after.
+    fn watch_updates(self: &Rc<Self>) {
+        if !crate::sandbox::is_flatpak() {
+            return;
+        }
+        let marker = gio::File::for_path("/app/.updated");
+        let monitor = match marker.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
+            Ok(monitor) => monitor,
+            Err(err) => {
+                tracing::debug!(%err, "can't watch for updates");
+                return;
+            }
+        };
+        let weak = Rc::downgrade(self);
+        monitor.connect_changed(move |_, _, _, _| {
+            if let Some(d) = weak.upgrade() {
+                d.check_updated();
+            }
+        });
+        *self.update_watch.borrow_mut() = Some(monitor);
+        self.check_updated();
+    }
+
+    fn check_updated(self: &Rc<Self>) {
+        if self.replacing.get() || !std::path::Path::new("/app/.updated").exists() {
+            return;
+        }
+        self.replacing.set(true);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_seconds_local_once(5, move || {
+            if let Some(d) = weak.upgrade() {
+                d.replace_with_installed();
+            }
+        });
+    }
+
+    fn replace_with_installed(self: &Rc<Self>) {
+        tracing::info!("a newer version is installed; restarting as it once idle");
+        self.when_idle(|d| {
+            let conn = d.conn.clone();
+            let weak = Rc::downgrade(d);
+            glib::spawn_future_local(async move {
+                if let Err(err) = crate::sandbox::spawn_latest(&conn, &["nightmanager-daemon", "--gapplication-replace"]).await {
+                    tracing::warn!(%err, "starting the newer version failed");
+                    if let Some(d) = weak.upgrade() {
+                        d.replacing.set(false);
+                    }
+                }
+            });
+        });
+    }
+
     fn refresh_trigger(&self, key: HostKey) {
         let value = self.host.value(key);
         let config = self.config.borrow();
@@ -790,6 +864,7 @@ impl Daemon {
             "NextIsSolar" => status.next_is_solar.to_variant(),
             "LegacyInstalled" => self.blocked.get().to_variant(),
             "Modes" => self.modes_variant(),
+            "Version" => env!("CARGO_PKG_VERSION").to_variant(),
             _ => return None,
         })
     }
@@ -906,11 +981,13 @@ impl Daemon {
                         invocation.return_value(None);
                         // Flushed first so the caller gets its reply.
                         let conn = d.conn.clone();
-                        glib::spawn_future_local(async move {
-                            let _ = conn.flush_future().await;
-                            if let Some(app) = gio::Application::default() {
-                                app.quit();
-                            }
+                        d.when_idle(move |_| {
+                            glib::spawn_future_local(async move {
+                                let _ = conn.flush_future().await;
+                                if let Some(app) = gio::Application::default() {
+                                    app.quit();
+                                }
+                            });
                         });
                     }
                     "GetDaytime" => {

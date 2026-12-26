@@ -17,7 +17,7 @@ fn main() -> glib::ExitCode {
         )
         .init();
 
-    let app = gio::Application::new(Some(DAEMON_BUS_NAME), gio::ApplicationFlags::empty());
+    let app = gio::Application::new(Some(DAEMON_BUS_NAME), gio::ApplicationFlags::ALLOW_REPLACEMENT);
     let daemon = std::cell::RefCell::new(None);
     app.connect_startup(move |app| {
         let Some(conn) = app.dbus_connection() else {
@@ -34,5 +34,5 @@ fn main() -> glib::ExitCode {
         }
     });
     app.connect_activate(|_| {});
-    app.run_with_args::<&str>(&[])
+    app.run()
 }
